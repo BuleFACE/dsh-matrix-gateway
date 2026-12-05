@@ -5,7 +5,7 @@ import type { InboundEnvelope, Publisher } from '../src/bus.js';
 import { loadConfig } from '../src/config.js';
 import type { MatrixEvent } from '../src/http.js';
 import type { PlatformClient } from '../src/platform.js';
-import { createMemoryStore } from '../src/store.js';
+import { createMemoryStore, sessionMapKey } from '../src/store.js';
 
 const env = {
   MATRIX_SERVER_NAME: '192.168.66.10',
@@ -112,6 +112,45 @@ describe('入站编排', () => {
     expect(published[0]?.envelope.sessionId).toMatch(/^im-dm-[0-9a-f]{32}$/);
   });
 
+  it('"取消"直接终止会话，不进合并', async () => {
+    const clock = createFakeClock(0);
+    const store = createMemoryStore();
+    await store.putSession({
+      mapKey: sessionMapKey('dsh-pilot', '!dm-dsh-pilot:192.168.66.10', '', '@alice:192.168.66.10'),
+      sessionId: 'im-dm-live',
+      agentId: 'dsh-pilot',
+      roomId: '!dm-dsh-pilot:192.168.66.10',
+      threadRoot: '',
+      userId: '@alice:192.168.66.10',
+    });
+    const deleted: string[] = [];
+    const published: unknown[] = [];
+    const app = new GatewayApp({
+      config: loadConfig(env),
+      store,
+      publisher: {
+        async publish(subject, data) {
+          published.push({ subject, data });
+        },
+        async close() {},
+      },
+      platform: {
+        async deleteSession(sessionId: string) {
+          deleted.push(sessionId);
+        },
+      } as unknown as PlatformClient,
+      rng: createSeededRng(3),
+      clock,
+    });
+
+    await app.handleEvent(evt('$cancel', '取消'));
+    clock.advance(5000);
+    await tick();
+
+    expect(deleted).toEqual(['im-dm-live']);
+    expect(published).toHaveLength(0);
+  });
+
   it('信封 deadline 等于 TTL 之后', async () => {
     const { app, clock, published } = await setup();
     await app.handleEvent(evt('$d', 'x'));
@@ -124,3 +163,4 @@ describe('入站编排', () => {
     expect(delta).toBe(300_000);
   });
 });
+

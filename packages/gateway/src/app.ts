@@ -23,6 +23,9 @@ export interface GatewayAppDeps {
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
 
+/** 线程/私聊里发这些词即视为取消当前 run。 */
+const CANCEL_WORDS = new Set(['取消', '停止', '/cancel', '/stop', 'cancel', 'stop']);
+
 export class GatewayApp {
   private readonly deps: GatewayAppDeps;
   private readonly clock: Clock;
@@ -100,6 +103,17 @@ export class GatewayApp {
     }
 
     const body = typeof content['body'] === 'string' ? content['body'] : '';
+
+    // 取消指令不参与合并：直接终止该会话当前 run
+    if (CANCEL_WORDS.has(body.trim().toLowerCase())) {
+      const session = await this.deps.store.getSession(sessionMapKey(agent.id, event.room_id, threadRoot, event.sender));
+      if (session) {
+        await this.deps.platform.deleteSession(session.sessionId, 'user-cancel');
+        this.deps.log?.('用户取消', { sessionId: session.sessionId });
+      }
+      return;
+    }
+
     // 桶 id：发送者 + 房间 + 线程根，保证不同房间/线程互不串话
     const bucketId = `${event.sender}\u0000${event.room_id}\u0000${threadRoot}`;
     this.lastAgent.set(bucketId, agent.id);
