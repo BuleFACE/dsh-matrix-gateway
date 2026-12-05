@@ -116,4 +116,42 @@ describe('ImBridge', () => {
     const bridge = new ImBridge({ platform: platformStub(), store: createMemoryStore() });
     expect(await bridge.handle(envelope({ text: '  ' }))).toBe('skipped');
   });
+
+  it('平台会话已关闭时重开并重试一次', async () => {
+    const store = createMemoryStore();
+    const key = sessionMapKey('pilot', '!dm:hs', '$e1', '@alice:hs');
+    await store.putSession({
+      mapKey: key,
+      sessionId: 'old-1',
+      agentId: 'pilot',
+      roomId: '!dm:hs',
+      threadRoot: '$e1',
+      userId: '@alice:hs',
+    });
+
+    let opens = 0;
+    const turns: string[] = [];
+    const platform = platformStub({
+      async openSession() {
+        opens += 1;
+        return { sessionId: `new-${opens}`, cwd: '/w' };
+      },
+      async turn(id: string, _text: string, onEvent?: (event: Record<string, unknown>) => void) {
+        turns.push(id);
+        if (id === 'old-1') {
+          onEvent?.({ type: 'error', message: `会话 ${id} 已关闭` });
+          return;
+        }
+        onEvent?.({ type: 'stream.delta', text: '好' });
+      },
+    } as Partial<PlatformClient>);
+
+    const onRun = vi.fn(async (_env: InboundEnvelope, _events: readonly Record<string, unknown>[]) => {});
+    const bridge = new ImBridge({ platform, store, onRun });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    expect(turns).toEqual(['old-1', 'new-1']);
+    expect((await store.getSession(key))?.sessionId).toBe('new-1');
+    expect(onRun).toHaveBeenCalledOnce();
+  });
 });

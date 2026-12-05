@@ -81,9 +81,29 @@ export class ImBridge {
 
     this.deps.cancelPending?.(sessionId);
 
-    const events: Record<string, unknown>[] = [];
+    const runTurn = async (sid: string): Promise<Record<string, unknown>[]> => {
+      const collected: Record<string, unknown>[] = [];
+      await this.deps.platform.turn(sid, envelope.text, (ev) => collected.push(ev));
+      return collected;
+    };
+
+    let events: Record<string, unknown>[];
     try {
-      await this.deps.platform.turn(sessionId, envelope.text, (ev) => events.push(ev));
+      events = await runTurn(sessionId);
+
+      // 平台重启/会话被回收后，旧 sessionId 只会在 NDJSON 里报"已关闭"——
+      // 这不是用户错误，重开一个会话再试一次；重试仍失败才走错误回执。
+      if (sessionGone(events)) {
+        this.deps.log?.('平台会话已失效，重开重试', { sessionId });
+        const reopened = await this.deps.platform.openSession({
+          userId: envelope.userId,
+          resume: false,
+          preset: '',
+        });
+        sessionId = reopened.sessionId;
+        await this.deps.store.putSession({ mapKey, sessionId, agentId, roomId, threadRoot, userId: envelope.userId });
+        events = await runTurn(sessionId);
+      }
     } catch (err) {
       if (err instanceof SessionBusyError) return 'busy';
       await this.deps.onError?.(envelope, err instanceof Error ? err : new Error(String(err)));
@@ -93,6 +113,16 @@ export class ImBridge {
     await this.deps.onRun?.(envelope, events);
     return 'ok';
   }
+}
+
+/** 平台 NDJSON 里 error 事件表示会话已不存在。 */
+function sessionGone(events: readonly Record<string, unknown>[]): boolean {
+  return events.some(
+    (ev) =>
+      ev['type'] === 'error' &&
+      typeof ev['message'] === 'string' &&
+      /已关闭|不存在|SESSION_NOT_FOUND/.test(ev['message']),
+  );
 }
 
 export function isExpired(envelope: InboundEnvelope, now: number): boolean {
