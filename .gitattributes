@@ -1,0 +1,9 @@
+# 统一 LF：shell 脚本在 Linux 上执行，CRLF 会直接报 bad interpreter
+* text=auto eol=lf
+*.sh text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.mjs text eol=lf
+*.ts text eol=lf
+*.png binary
+*.jpg binary
