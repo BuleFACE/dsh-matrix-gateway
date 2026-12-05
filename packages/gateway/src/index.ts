@@ -1,8 +1,10 @@
 import { createCryptoRng } from '@dsh-matrix/behavior';
+import { createServer } from 'node:http';
 import { GatewayApp } from './app.js';
 import type { InboundEnvelope } from './bus.js';
 import { describeConfig, loadConfig, type GatewayConfig } from './config.js';
 import { createAppServiceServer } from './http.js';
+import { Metrics } from './metrics.js';
 import { createNatsPublisher } from './nats.js';
 import { PlatformClient } from './platform.js';
 import { createPgStore } from './store.js';
@@ -22,6 +24,7 @@ export { createMemoryStore, createPgStore, sessionMapKey } from './store.js';
 export { PlatformClient, SessionBusyError } from './platform.js';
 export { ensureUser, joinRoom } from './identity.js';
 export { createNatsPublisher } from './nats.js';
+export { Metrics, type LabelValues } from './metrics.js';
 export { MatrixSender, type MatrixSenderOptions, type SendMessageInput, type ReactInput } from './matrix.js';
 export {
   OutboundPipeline,
@@ -50,6 +53,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     baseUrl: config.platform.baseUrl,
     internalToken: config.platform.internalToken,
   });
+  const metrics = new Metrics();
 
   const app = new GatewayApp({
     config,
@@ -58,7 +62,22 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     platform,
     rng: createCryptoRng(),
     log: (msg, meta) => console.log(`[gateway] ${msg}`, meta ? JSON.stringify(meta) : ''),
+    metrics,
   });
+
+  // /metrics 单独一个端口，不污染 AS 事务入口
+  const metricsServer = createServer((req, res) => {
+    if (req.url === '/metrics') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
+      res.end(metrics.render());
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const metricsPort = Number(env['GW_METRICS_PORT'] ?? 9001);
+  await new Promise<void>((resolve) => metricsServer.listen(metricsPort, '0.0.0.0', () => resolve()));
+  console.log(`[gateway] 指标监听 :${metricsPort}/metrics`);
 
   const server = createAppServiceServer({
     host: config.http.host,
@@ -78,6 +97,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     app,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => metricsServer.close(() => resolve()));
       await app.close();
       await publisher.close();
       await store.close();

@@ -21,6 +21,7 @@ export interface GatewayAppDeps {
   readonly rng: Rng;
   readonly clock?: Clock;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
+  readonly metrics?: { inc(name: string, labels?: Record<string, string>, delta?: number): void };
 }
 
 /** 线程/私聊里发这些词即视为取消当前 run。 */
@@ -196,6 +197,7 @@ export class GatewayApp {
       action: 'turn.published',
       detail: { textLength: turn.text.length, messageCount: turn.messageIds.length },
     });
+    this.deps.metrics?.inc('gateway_turns_published_total');
   }
 
   /** 停机前把桶里剩的都冲出去。 */
