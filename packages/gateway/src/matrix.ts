@@ -17,18 +17,22 @@ export interface SendMessageInput {
   readonly roomId: string;
   readonly text: string;
   readonly threadRoot?: string;
+  /** 以哪个虚拟用户发（localpart 或完整 mxid）；缺省用 senderLocalpart。 */
+  readonly sender?: string;
 }
 
 export interface ReactInput {
   readonly roomId: string;
   readonly eventId: string;
   readonly emoji: string;
+  readonly sender?: string;
 }
 
 export class MatrixSender {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly userId: string;
+  private readonly serverName: string;
   private readonly doFetch: typeof fetch;
   private readonly txnId: () => string;
   private readonly timeoutMs: number;
@@ -36,15 +40,21 @@ export class MatrixSender {
   constructor(options: MatrixSenderOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, '');
     this.token = options.asToken;
+    this.serverName = options.serverName;
     this.userId = `@${options.senderLocalpart}:${options.serverName}`;
     this.doFetch = options.fetch ?? fetch;
     this.txnId = options.txnId ?? (() => crypto.randomUUID());
     this.timeoutMs = options.timeoutMs ?? 15_000;
   }
 
-  private async put(path: string, body: unknown): Promise<Record<string, unknown>> {
+  private userFor(sender?: string): string {
+    if (!sender) return this.userId;
+    return sender.startsWith('@') ? sender : `@${sender}:${this.serverName}`;
+  }
+
+  private async put(path: string, body: unknown, sender?: string): Promise<Record<string, unknown>> {
     const sep = path.includes('?') ? '&' : '?';
-    const res = await this.doFetch(`${this.baseUrl}${path}${sep}user_id=${encodeURIComponent(this.userId)}`, {
+    const res = await this.doFetch(`${this.baseUrl}${path}${sep}user_id=${encodeURIComponent(this.userFor(sender))}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.token}` },
       body: JSON.stringify(body),
@@ -62,20 +72,24 @@ export class MatrixSender {
     const res = await this.put(
       `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.room.message/${this.txnId()}`,
       body,
+      input.sender,
     );
     return { eventId: String(res['event_id'] ?? '') };
   }
 
-  async setTyping(roomId: string, on: boolean): Promise<void> {
-    await this.put(`/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/typing/${encodeURIComponent(this.userId)}`, {
-      typing: on,
-      timeout: on ? 5_000 : 0,
-    });
+  async setTyping(roomId: string, on: boolean, sender?: string): Promise<void> {
+    await this.put(
+      `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/typing/${encodeURIComponent(this.userFor(sender))}`,
+      { typing: on, timeout: on ? 5_000 : 0 },
+      sender,
+    );
   }
 
   async react(input: ReactInput): Promise<void> {
-    await this.put(`/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.reaction/${this.txnId()}`, {
-      'm.relates_to': { rel_type: 'm.annotation', event_id: input.eventId, key: input.emoji },
-    });
+    await this.put(
+      `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.reaction/${this.txnId()}`,
+      { 'm.relates_to': { rel_type: 'm.annotation', event_id: input.eventId, key: input.emoji } },
+      input.sender,
+    );
   }
 }

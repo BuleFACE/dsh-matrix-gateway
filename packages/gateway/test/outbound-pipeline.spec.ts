@@ -253,4 +253,22 @@ describe('出站链路', () => {
     expect(sent[0]).toContain('引擎进程退出');
     expect(result.error).toBe('引擎进程退出');
   });
+
+  it('以智能体身份代发，而不是 AS 自己的 sender', async () => {
+    const clock = createFakeClock(0);
+    const { target, sent } = stubTarget();
+    const senders: Array<string | undefined> = [];
+    target.sendMessage = async (input) => {
+      sent.push(input.text);
+      senders.push(input.sender);
+      return { eventId: `$m${sent.length}` };
+    };
+    const pipeline = new OutboundPipeline({ sender: target, rng: createSeededRng(7), clock, sleep: async (ms) => { clock.advance(ms); } });
+
+    await pipeline.deliver(
+      envelope({ agentLocalpart: 'dsh-pilot' }),
+      [{ type: 'RUN_STARTED' }, { type: 'TEXT_MESSAGE_CONTENT', delta: '好' }, { type: 'RUN_FINISHED' }],
+    );
+    expect(senders).toEqual(['dsh-pilot']);
+  });
 });

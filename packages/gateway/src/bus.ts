@@ -15,6 +15,8 @@ export interface InboundEnvelope {
   readonly orgId: string;
   /** agent 维度只在这里，不进 subject。 */
   readonly subjectRef: `agent:${string}`;
+  /** 智能体的 Matrix localpart：出站代发要用它，不能用 AS 自己的 sender。 */
+  readonly agentLocalpart?: string;
   readonly matrix: {
     readonly eventId: string;
     readonly roomId: string;
@@ -46,6 +48,7 @@ export interface BuildEnvelopeInput {
   readonly sessionId: string;
   readonly userId: string;
   readonly agentId: string;
+  readonly agentLocalpart?: string;
   readonly roomId: string;
   readonly threadRoot: string;
   readonly senderMxid: string;
@@ -71,6 +74,7 @@ export function buildInboundEnvelope(input: BuildEnvelopeInput): InboundEnvelope
     traceId: input.traceId,
     orgId: input.orgId,
     subjectRef: `agent:${input.agentId}`,
+    ...(input.agentLocalpart ? { agentLocalpart: input.agentLocalpart } : {}),
     matrix: {
       eventId: input.eventId,
       roomId: input.roomId,

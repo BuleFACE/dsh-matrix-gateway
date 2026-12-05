@@ -4,9 +4,9 @@ import { RunAggregator, type AgUiEvent, type RunDone, normalizeEvent } from './o
 
 /** 出站需要的 Matrix 能力，由 MatrixSender 或测试桩实现。 */
 export interface OutboundTarget {
-  sendMessage(input: { roomId: string; text: string; threadRoot?: string }): Promise<{ eventId: string }>;
-  setTyping(roomId: string, on: boolean): Promise<void>;
-  react(input: { roomId: string; eventId: string; emoji: string }): Promise<void>;
+  sendMessage(input: { roomId: string; text: string; threadRoot?: string; sender?: string }): Promise<{ eventId: string }>;
+  setTyping(roomId: string, on: boolean, sender?: string): Promise<void>;
+  react(input: { roomId: string; eventId: string; emoji: string; sender?: string }): Promise<void>;
 }
 
 export interface OutboundPipelineDeps {
@@ -59,6 +59,7 @@ interface PendingWait {
   readonly tail: readonly Segment[];
   readonly roomId: string;
   readonly threadRoot: string;
+  readonly sender: string | undefined;
   readonly sourceEventId: string;
 }
 
@@ -101,10 +102,17 @@ export class OutboundPipeline {
 
     const { roomId, threadRoot } = envelope.matrix;
     const sender = this.deps.sender;
+    /** 以智能体身份发言：AS 自己的 sender 通常不在房里，直接发会 403。 */
+    const asSender = envelope.agentLocalpart;
 
     if (done.error) {
       this.deps.log?.('run 失败，回执错误', { sessionId: envelope.sessionId, error: done.error });
-      await sender.sendMessage({ roomId, threadRoot, text: `⚠️ 执行失败：${done.error}` });
+      await sender.sendMessage({
+        roomId,
+        ...(threadRoot ? { threadRoot } : {}),
+        ...(asSender ? { sender: asSender } : {}),
+        text: `⚠️ 执行失败：${done.error}`,
+      });
       return { delivered: 1, stoppedAtWait: false, hasWait: false, error: done.error };
     }
 
@@ -119,6 +127,7 @@ export class OutboundPipeline {
       threadRoot,
       chunks,
       envelope.matrix.eventId,
+      asSender,
     );
 
     if (stoppedAtWait) {
@@ -126,7 +135,7 @@ export class OutboundPipeline {
       const tail = waitIndex >= 0 ? chunks.slice(waitIndex + 1) : [];
       if (waitSegment && waitSegment.kind === 'wait' && tail.length > 0) {
         const delayMs = this.sampleWaitMs(waitSegment);
-        this.armWait(envelope.sessionId, roomId, threadRoot, tail, delayMs, envelope.matrix.eventId);
+        this.armWait(envelope.sessionId, roomId, threadRoot, tail, delayMs, envelope.matrix.eventId, asSender);
         this.deps.log?.('进入等待', { sessionId: envelope.sessionId, delayMs, pending: tail.length });
       }
     }
@@ -154,15 +163,16 @@ export class OutboundPipeline {
     tail: readonly Segment[],
     delayMs: number,
     sourceEventId: string,
+    sender: string | undefined,
   ): void {
     this.cancelWait(sessionId);
     const timer = setTimeout(() => {
       this.pending.delete(sessionId);
-      void this.runSegments(sessionId, roomId, threadRoot, tail, sourceEventId).catch((err: unknown) => {
+      void this.runSegments(sessionId, roomId, threadRoot, tail, sourceEventId, sender).catch((err: unknown) => {
         this.deps.log?.('追问投递失败', { sessionId, error: (err as Error).message });
       });
     }, delayMs);
-    this.pending.set(sessionId, { timer, tail, roomId, threadRoot, sourceEventId });
+    this.pending.set(sessionId, { timer, tail, roomId, threadRoot, sender, sourceEventId });
   }
 
   private async runSegments(
@@ -171,6 +181,7 @@ export class OutboundPipeline {
     threadRoot: string,
     segments: readonly Segment[],
     sourceEventId: string,
+    senderLocalpart?: string,
   ): Promise<{ sent: number; stoppedAtWait: boolean }> {
     const sender = this.deps.sender;
     const dispatcher = new Dispatcher({
@@ -179,15 +190,25 @@ export class OutboundPipeline {
       ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
       send: async (payload) => {
         if (payload.kind === 'message') {
-          await sender.sendMessage(
-            threadRoot ? { roomId, text: payload.text, threadRoot } : { roomId, text: payload.text },
-          );
+          await sender.sendMessage({
+            roomId,
+            text: payload.text,
+            ...(threadRoot ? { threadRoot } : {}),
+            ...(senderLocalpart ? { sender: senderLocalpart } : {}),
+          });
         } else {
-          await sender.react({ roomId, eventId: sourceEventId, emoji: payload.emoji });
+          await sender.react({
+            roomId,
+            eventId: sourceEventId,
+            emoji: payload.emoji,
+            ...(senderLocalpart ? { sender: senderLocalpart } : {}),
+          });
         }
       },
       typing: (_sessionKey, on) => {
-        void sender.setTyping(roomId, on).catch(() => {});
+        void sender
+          .setTyping(roomId, on, senderLocalpart)
+          .catch(() => {});
       },
     });
     return dispatcher.run(sessionId, segments);

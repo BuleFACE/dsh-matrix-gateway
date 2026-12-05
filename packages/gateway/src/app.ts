@@ -150,6 +150,7 @@ export class GatewayApp {
     const [senderMxid = turn.senderId, roomId = '', threadRoot = ''] = turn.senderId.split('\u0000');
     const agentId = this.lastAgent.get(turn.senderId) ?? this.deps.config.agents[0]?.id;
     if (!agentId) return;
+    const agentLocalpart = this.deps.config.agents.find((a) => a.id === agentId)?.localpart;
 
     const mapKey = sessionMapKey(agentId, roomId, threadRoot, senderMxid);
 
@@ -173,6 +174,7 @@ export class GatewayApp {
       sessionId,
       userId: senderMxid,
       agentId,
+      ...(agentLocalpart ? { agentLocalpart } : {}),
       roomId,
       threadRoot,
       senderMxid,

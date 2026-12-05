@@ -55,6 +55,7 @@ export async function startBridge(env: NodeJS.ProcessEnv = process.env): Promise
         .sendMessage({
           roomId: envelope.matrix.roomId,
           ...(envelope.matrix.threadRoot ? { threadRoot: envelope.matrix.threadRoot } : {}),
+          ...(envelope.agentLocalpart ? { sender: envelope.agentLocalpart } : {}),
           text: '⚠️ 这轮执行超时或出错了，稍后会自动重试；如果一直没回，请再发一次。',
         })
         .catch(() => {});
