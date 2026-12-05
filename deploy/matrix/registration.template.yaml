@@ -7,6 +7,6 @@ rate_limited: false
 namespaces:
   users:
     - exclusive: true
-      regex: "@dsh-.*:__SERVER_NAME_REGEX__"
+      regex: '@dsh-.*:__SERVER_NAME_REGEX__'
   aliases: []
   rooms: []

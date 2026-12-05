@@ -13,79 +13,47 @@
 
 | 批次 | 状态 | 说明 |
 |---|---|---|
-| MG-00 环境与契约 | **进行中** | I1 完成；I2 数值待拍板；I3 模板已交付；I4 环境前置**未做** |
-| MG-01 行为层 | **基本完成** | I1–I6 已实现，68 个测试全绿，含 13 条验收判据 |
-| MG-02 链路层 | 未开始 | 依赖 I4（C7 打开 + Synapse 挂注册） |
+| MG-00 环境与契约 | **完成（I2 待拍板）** | C7 已开、AS 已挂、命名空间独占已验证；数值矛盾待定 |
+| MG-01 行为层 | **完成 I1–I6** | 68 个测试全绿，含 13 条验收判据；I7/I8 未做 |
+| MG-02 链路层 | **进行中** | 依赖已解除，可全速推进 |
 | MG-03 集成 | 未开始 | |
 | MG-04 可用性 | 未开始 | |
 | MG-05 生产化 | 未开始 | |
 
-已完成提交：
-- `0896a82` 仓库骨架、契约、CI
-- `a5fb910` LF 统一
-- `6baafd4` 文档与门禁
-- 待提交：behavior 层全部实现 + 测试
+### 环境已做的变更（2026-12-06 05:55，勿重复）
+
+1. `platform-core` 注入 6 个 `DSH__C7__*`，`/v1/sessions/x/agui/snapshot` 已从 404 变 **401**（fail-closed 生效）。
+2. `homeserver.yaml` 增加 `app_service_config_files: [/data/registration.yaml]`，备份在同目录 `.bak-1206`。
+3. `registration.yaml` 已装到 `/home/raticat/matrix/synapse-data/`，id `dsh-matrix-gateway`，url `http://matrix-gateway:9000`。
+4. 验证：注册 `dsh-probe` 返回 `M_EXCLUSIVE`，注册 `probe-normal` 返回 200 → 命名空间独占生效。
+5. 踩过的坑：注册模板里 `regex` 用双引号会让 YAML 报 `unknown escape character '.'`，已改单引号；改完 Synapse 才能起来。
 
 ## 下一步（按顺序）
 
-### 1. 提交行为层（立刻做）
+### 1. MG-02-I1 配置层 + I4 触发判定（纯逻辑，先做）
 
-```powershell
-cd D:\DoubaoRepo\dsh-matrix-gateway
-npm run typecheck
-npm test
-git add -A
-git commit -m "[MG-01-I1..I6] 行为层实现：RNG/DSL/合并器/等待/调度 + 13 条验收判据"
-powershell -File .work\push.ps1
-```
+- `packages/gateway/src/config.ts`：环境变量读取 + fail-closed（缺 token 直接抛）
+- `packages/gateway/src/trigger.ts`：7 条触发规则 + 单测
+- 补齐 `test/config.spec.ts`、`test/trigger.spec.ts`
 
-### 2. MG-00-I4 环境前置（阻塞 MG-02）
+### 2. MG-02-I2 事务接入与幂等
 
-目标机：`192.168.66.10`，用户 `raticat`，密码见 `~/.dsh-secrets/creds.env`（VM_SSH_PASS），本机已知值也记录在 `.work/vm.env`。
+- `gateway/src/http.ts`：PUT `/_matrix/app/v1/transactions/:txnId`，校验 `hs_token`
+- `gateway/src/store.ts` + `schema.sql`（已有）：`processed_events` 幂等
+- 返回 `{}` 必须在 10s 内，重活异步
 
-要做两件事：
+### 3. MG-02-I3 虚拟用户供给
 
-**a) 打开 C7**：编辑 `/home/raticat/dsh-b30/deploy/compose/docker-compose.yml`，在 `platform-core.environment` 下加：
+- `identity.ts`：`register`（AS 身份）、`profile`、`join`
+- 注意 Synapse 注册限流，失败要退避重试
 
-```yaml
-DSH__C7__ENABLED: "true"
-DSH__C7__INTERNALTOKEN: "<随机 32 hex>"
-DSH__C7__ORGID: "corp"
-DSH__C7__NATS__URL: "nats://nats:4222"
-DSH__C7__NATS__STREAM: "DSH_SESSIONS"
-DSH__C7__NATS__SUBJECTPREFIX: "dsh.session"
-```
+### 4. MG-02-I5–I9
 
-然后 `docker compose up -d platform-core`，验收：
+会话映射 → 入站信封 → im-bridge 消费者 → C7 出站 → 渲染。
 
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3100/v1/sessions/probe/agui/snapshot
-# 期望 401（原来是 404）
-```
+### 5. MG-03 之后
 
-**b) 挂 AppService 注册**：
-
-```bash
-node scripts/gen-registration.mjs --id dsh-matrix-gateway \
-  --url http://matrix-gateway:9000 --sender-localpart dsh-gateway \
-  --server-name 192.168.66.10 --out deploy/matrix/registration.yaml
-scp deploy/matrix/registration.yaml raticat@192.168.66.10:/home/raticat/matrix/synapse-data/
-# VM 上：备份 homeserver.yaml，加 app_service_config_files: [/data/registration.yaml]
-docker restart matrix-synapse
-docker logs --tail 100 matrix-synapse | grep -i appservice
-```
-
-注意：重启前先 `df -h /`（剩 25G）；`url` 必须是 Synapse 容器能解析的服务名。
-
-### 3. MG-02 链路层
-
-按 issue #12–#20。先读 `packages/gateway/src/*.ts` 的 TODO 骨架，逐个填。
-
-关键接口（已核实）：
-- `POST /internal/sessions`，Header `X-Internal-Token`，body `{userId, sessionId?, resume?, metadata?:{agentPreset}}` → `{sessionId, cwd}`
-- `POST /internal/sessions/:id/turns` → NDJSON 事件流；409 `SESSION_BUSY`
-- `GET /v1/sessions/:sid/agui/stream`，Header `X-Internal-Token`（C7 独立令牌）
-- NATS：`dsh.org.<org>.business.im-inbound`，信封见 docs/01
+端到端脚本、错误/取消/审计、生产化。
 
 ## 关键约束
 
