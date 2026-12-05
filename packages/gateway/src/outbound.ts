@@ -1,5 +1,5 @@
 /**
- * C7 AG-UI 出口的最小客户端契约。
+ * C7 AG-UI 出口的最小客户端。
  *
  * 端点（platform-core）：
  *   GET /v1/sessions/:sid/agui/snapshot
@@ -12,6 +12,8 @@ export interface C7ClientOptions {
   readonly baseUrl: string;
   readonly token: string;
   readonly fetch?: typeof fetch;
+  /** 断线重连的首次退避，缺省 1s，指数增长到 30s。 */
+  readonly retryBaseMs?: number;
 }
 
 export type AgUiEventType =
@@ -44,28 +46,163 @@ export interface AgUiEvent {
   readonly [key: string]: unknown;
 }
 
-/**
- * TODO(MG-02): 订阅 SSE，带回退重连与 Last-Event-ID 续传。
- * 只暴露 onEvent / close，不暴露原始流。
- */
-export class C7Stream {
-  constructor(_options: C7ClientOptions, _sessionId: string, _onEvent: (event: AgUiEvent) => void) {
-    throw new Error('TODO(MG-02): C7Stream');
-  }
-
-  close(): void {
-    throw new Error('TODO(MG-02): C7Stream.close');
-  }
+export interface RunDone {
+  readonly done: true;
+  readonly text: string;
+  readonly runId: string;
+  readonly error?: string;
 }
 
 /**
- * 聚合器：把 TEXT_MESSAGE_CONTENT 拼成完整文本，RUN_FINISHED 时交出去。
+ * 聚合器：把 TEXT_MESSAGE_CONTENT 拼成完整文本，RUN_FINISHED / RUN_ERROR 时交出去。
  * 非文本事件（tool/step/state）最小集忽略，但必须消费掉，不能阻塞流。
- *
- * TODO(MG-02): 实现。
  */
 export class RunAggregator {
-  push(_event: AgUiEvent): { readonly done: false } | { readonly done: true; readonly text: string; readonly runId: string } {
-    throw new Error('TODO(MG-02): RunAggregator.push');
+  private text = '';
+  private runId = '';
+  private started = false;
+
+  push(event: AgUiEvent): { readonly done: false } | RunDone {
+    switch (event.type) {
+      case 'RUN_STARTED':
+        this.text = '';
+        this.runId = typeof event.runId === 'string' ? event.runId : '';
+        this.started = true;
+        return { done: false };
+      case 'TEXT_MESSAGE_CONTENT':
+        if (typeof event.delta === 'string') this.text += event.delta;
+        return { done: false };
+      case 'RUN_FINISHED':
+        return {
+          done: true,
+          text: this.text,
+          runId: this.runId || (typeof event.runId === 'string' ? event.runId : ''),
+        };
+      case 'RUN_ERROR':
+        return {
+          done: true,
+          text: this.text,
+          runId: this.runId || (typeof event.runId === 'string' ? event.runId : ''),
+          error: typeof event.message === 'string' ? event.message : (typeof event.code === 'string' ? event.code : 'run_error'),
+        };
+      default:
+        return { done: false };
+    }
+  }
+
+  /** 当前是否已经开始过一个 run。 */
+  hasStarted(): boolean {
+    return this.started;
+  }
+}
+
+interface SseFrame {
+  readonly event: string | undefined;
+  readonly data: string;
+  readonly id: string | undefined;
+}
+
+/** 逐帧解析 SSE。跨 chunk 的不完整行留在 buffer 里。 */
+export function parseSseChunk(buffer: string): { frames: SseFrame[]; rest: string } {
+  const frames: SseFrame[] = [];
+  const normalized = buffer.replace(/\r\n/g, '\n');
+  const parts = normalized.split('\n\n');
+  const rest = parts.pop() ?? '';
+  for (const block of parts) {
+    let event: string | undefined;
+    let id: string | undefined;
+    const data: string[] = [];
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('id:')) id = line.slice(3).trim();
+      else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+    }
+    if (data.length > 0) frames.push({ event, data: data.join('\n'), id });
+  }
+  return { frames, rest };
+}
+
+/**
+ * SSE 客户端：自带重连（指数退避）与 Last-Event-ID 续传。
+ * 只暴露 onEvent / close，不暴露原始流。
+ */
+export class C7Stream {
+  private readonly options: C7ClientOptions;
+  private readonly sessionId: string;
+  private readonly onEvent: (event: AgUiEvent) => void;
+  private controller: AbortController | undefined;
+  private closed = false;
+  private lastId: string | undefined;
+  private attempt = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(options: C7ClientOptions, sessionId: string, onEvent: (event: AgUiEvent) => void) {
+    this.options = options;
+    this.sessionId = sessionId;
+    this.onEvent = onEvent;
+    void this.loop();
+  }
+
+  private async loop(): Promise<void> {
+    while (!this.closed) {
+      try {
+        await this.connectOnce();
+        this.attempt = 0;
+      } catch (err) {
+        if (this.closed) return;
+        console.error('[c7] 流中断，准备重连', (err as Error).message);
+      }
+      if (this.closed) return;
+      const base = this.options.retryBaseMs ?? 1000;
+      const delay = Math.min(base * 2 ** this.attempt, 30_000);
+      this.attempt += 1;
+      await new Promise<void>((resolve) => {
+        this.timer = setTimeout(resolve, delay);
+      });
+    }
+  }
+
+  private async connectOnce(): Promise<void> {
+    const doFetch = this.options.fetch ?? fetch;
+    this.controller = new AbortController();
+    const headers: Record<string, string> = { 'X-Internal-Token': this.options.token, Accept: 'text/event-stream' };
+    if (this.lastId) headers['Last-Event-ID'] = this.lastId;
+
+    const res = await doFetch(`${this.options.baseUrl}/v1/sessions/${encodeURIComponent(this.sessionId)}/agui/stream`, {
+      headers,
+      signal: this.controller.signal,
+    });
+    if (!res.ok || !res.body) throw new Error(`C7 stream ${res.status}`);
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const { frames, rest } = parseSseChunk(buffer);
+      buffer = rest;
+      for (const frame of frames) {
+        if (frame.id) this.lastId = frame.id;
+        let payload: unknown;
+        try {
+          payload = JSON.parse(frame.data);
+        } catch {
+          continue;
+        }
+        const raw = payload as AgUiEvent;
+        const event: AgUiEvent =
+          typeof raw.type === 'string' ? raw : { ...raw, type: (frame.event as AgUiEventType) ?? 'CUSTOM' };
+        this.onEvent(event);
+      }
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.controller?.abort();
   }
 }
