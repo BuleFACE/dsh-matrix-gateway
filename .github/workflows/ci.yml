@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [main, 'batch/**']
+  pull_request:
+    branches: [main, 'batch/**']
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+  # 说明：PR 阶段不构建镜像（与 DSH 主线纪律一致）。
+  # 镜像只在批次头手动触发 release.yml，推到 -test 仓库名。

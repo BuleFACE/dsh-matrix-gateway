@@ -1,0 +1,45 @@
+name: release
+
+# 批次头手动触发；PR 不触发。
+# 需要仓库 Secrets：ACR_REGISTRY / ACR_USERNAME / ACR_PASSWORD
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '镜像 tag，如 mg-01'
+        required: true
+      push:
+        description: '是否推送到 ACR（false 只构建）'
+        type: boolean
+        default: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install & verify
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm test
+
+      - name: Build image
+        run: |
+          docker build -f deploy/docker/Dockerfile \
+            -t dsh-matrix-gateway:${{ inputs.tag }} .
+
+      - name: Push (optional)
+        if: ${{ inputs.push }}
+        run: |
+          echo "${{ secrets.ACR_PASSWORD }}" | docker login "${{ secrets.ACR_REGISTRY }}" \
+            -u "${{ secrets.ACR_USERNAME }}" --password-stdin
+          IMG="${{ secrets.ACR_REGISTRY }}/dsh-agent/dsh-matrix-gateway-test:${{ inputs.tag }}"
+          docker tag dsh-matrix-gateway:${{ inputs.tag }} "$IMG"
+          docker push "$IMG"

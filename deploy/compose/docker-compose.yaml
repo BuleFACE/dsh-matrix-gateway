@@ -1,0 +1,56 @@
+services:
+  matrix-gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: dsh-matrix-gateway:dev
+    container_name: matrix-gateway
+    restart: unless-stopped
+    # 关键：必须同时接入 Matrix 与 DSH 两个隔离网络
+    networks:
+      - matrix-net
+      - dsh-net
+    ports:
+      - "9000:9000"
+    environment:
+      MATRIX_HS_URL: http://matrix-synapse:8008
+      MATRIX_SERVER_NAME: "192.168.66.10"
+      MATRIX_AS_TOKEN: ${MATRIX_AS_TOKEN:?missing}
+      MATRIX_HS_TOKEN: ${MATRIX_HS_TOKEN:?missing}
+      GATEWAY_PORT: "9000"
+      DSH_EVENT_PREFIX: dsh.org
+      DSH_ORG_ID: corp
+      INBOUND_TTL_SECONDS: "300"
+      NATS_URL: nats://nats:4222
+      PLATFORM_URL: http://platform-core:3100
+      PLATFORM_INTERNAL_TOKEN: ${PLATFORM_INTERNAL_TOKEN:?missing}
+      C7_INTERNAL_TOKEN: ${C7_INTERNAL_TOKEN:?missing}
+      C7_ORG_ID: corp
+      GW_PG_URL: postgres://dsh:b9dd5b0f942911ca70ddb41afed08b6a@postgres:5432/dsh?sslmode=disable
+
+  im-bridge:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: dsh-matrix-gateway:dev
+    container_name: im-bridge
+    restart: unless-stopped
+    command: ["node", "packages/im-bridge/src/main.ts"]
+    networks:
+      - dsh-net
+    depends_on:
+      - matrix-gateway
+    environment:
+      NATS_URL: nats://nats:4222
+      DSH_EVENT_PREFIX: dsh.org
+      DSH_ORG_ID: corp
+      PLATFORM_URL: http://platform-core:3100
+      PLATFORM_INTERNAL_TOKEN: ${PLATFORM_INTERNAL_TOKEN:?missing}
+      BRIDGE_ACK_WAIT_MS: "600000"
+
+networks:
+  matrix-net:
+    external: true
+  dsh-net:
+    external: true
+    name: dsh-b30_dsh-net

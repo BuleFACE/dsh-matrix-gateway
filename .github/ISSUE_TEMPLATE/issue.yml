@@ -1,0 +1,65 @@
+name: issue
+description: DSH Matrix 网关 issue（一子智能体一 issue，≤0.5 人日）
+title: "[MG-0N-IXX] "
+labels: ["type:feature"]
+body:
+  - type: dropdown
+    id: batch
+    attributes:
+      label: 批次
+      options: ["MG-00", "MG-01", "MG-02", "MG-03", "MG-04", "MG-05"]
+    validations:
+      required: true
+
+  - type: input
+    id: owner
+    attributes:
+      label: issue 负责人
+      description: 只填一个人；批负责人不在此列
+    validations:
+      required: true
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标
+      description: 一句话说明交付什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: files
+    attributes:
+      label: 文件所有权
+      description: 本 issue 允许修改的 glob；越界即打回
+      placeholder: "packages/behavior/src/merger.ts\npackages/behavior/test/merger.spec.ts"
+    validations:
+      required: true
+
+  - type: textarea
+    id: deps
+    attributes:
+      label: 依赖
+      description: 依赖的 issue 编号，没有写“无”
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收
+      description: 对应 docs/02 §8 的判据编号，或可执行的断言
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: dod
+    attributes:
+      label: 完成定义
+      options:
+        - label: CI 绿（typecheck + test）
+          required: true
+        - label: 台账与回执已随 PR 入仓
+          required: true
+        - label: 未改动所有权外文件
+          required: true

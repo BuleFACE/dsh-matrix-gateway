@@ -1,0 +1,12 @@
+id: dsh-matrix-gateway
+url: http://matrix-gateway:9000
+as_token: "__AS_TOKEN__"
+hs_token: "__HS_TOKEN__"
+sender_localpart: __SENDER_LOCALPART__
+rate_limited: false
+namespaces:
+  users:
+    - exclusive: true
+      regex: "@dsh-.*:__SERVER_NAME_REGEX__"
+  aliases: []
+  rooms: []

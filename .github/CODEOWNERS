@@ -1,0 +1,9 @@
+# 默认所有文件由仓库所有者评审
+* @BuleFACE
+
+# 行为层：批负责人 + 契约所有者
+/packages/behavior/ @BuleFACE
+
+# 部署与流水线
+/deploy/ @BuleFACE
+/.github/ @BuleFACE
