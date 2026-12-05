@@ -1,4 +1,8 @@
-import type { InboundEnvelope } from '@dsh-matrix/gateway';
+import { PlatformClient, type Store } from '@dsh-matrix/gateway';
+import { connect, type JetStreamSubscription, type NatsConnection, nanos } from 'nats';
+import { ImBridge, type ImBridgeDeps } from './bridge.js';
+
+export { ImBridge, isExpired, type HandleResult, type ImBridgeDeps } from './bridge.js';
 
 export interface BridgeOptions {
   readonly natsUrl: string;
@@ -12,31 +16,82 @@ export interface BridgeOptions {
   readonly maxDeliver: number;
 }
 
-/**
- * 最小消费者：把入站信封变成一个平台 turn。
- *
- * 契约：
- * - deadline 已过 → 不执行，回 im.inbound.expired（网关据此回执"已过期"）；
- * - 调 POST /internal/sessions/:id/turns（NDJSON），读到流结束即 ack；
- * - 409 SESSION_BUSY → nak 延迟重投，最多 maxDeliver 次；
- * - 消息本身不逐行渲染，渲染由网关走 C7。
- *
- * TODO(MG-02): 实现 start / stop。
- */
-export class ImBridge {
-  constructor(_options: BridgeOptions) {
-    throw new Error('TODO(MG-02): ImBridge');
+export interface BridgeRunnerOptions extends BridgeOptions {
+  readonly store: Store;
+  readonly onRun?: (envelope: import('@dsh-matrix/gateway').InboundEnvelope, events: readonly Record<string, unknown>[]) => Promise<void>;
+  readonly onExpired?: (envelope: import('@dsh-matrix/gateway').InboundEnvelope) => Promise<void>;
+  readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
+}
+
+/** 订阅 + ack 语义外壳，业务在 ImBridge。 */
+export class BridgeRunner {
+  private readonly options: BridgeRunnerOptions;
+  private readonly bridge: ImBridge;
+  private nc?: NatsConnection;
+  private sub?: JetStreamSubscription;
+
+  constructor(options: BridgeRunnerOptions) {
+    this.options = options;
+    const deps: ImBridgeDeps = {
+      platform: new PlatformClient({
+        baseUrl: options.platformUrl,
+        internalToken: options.platformToken,
+      }),
+      store: options.store,
+      ...(options.onRun ? { onRun: options.onRun } : {}),
+      ...(options.onExpired ? { onExpired: options.onExpired } : {}),
+      ...(options.log ? { log: options.log } : {}),
+    };
+    this.bridge = new ImBridge(deps);
   }
 
   async start(): Promise<void> {
-    throw new Error('TODO(MG-02): ImBridge.start');
+    const nc = await connect({ servers: this.options.natsUrl, name: 'im-bridge', maxReconnectAttempts: -1 });
+    this.nc = nc;
+    const js = nc.jetstream();
+    this.sub = await js.subscribe(this.options.filterSubject, {
+      stream: this.options.stream,
+      config: {
+        durable_name: this.options.durableName,
+        filter_subject: this.options.filterSubject,
+        ack_wait: nanos(this.options.ackWaitMs),
+        max_deliver: this.options.maxDeliver,
+      },
+    });
+    void this.pump();
+  }
+
+  private async pump(): Promise<void> {
+    const sub = this.sub;
+    if (!sub) return;
+    const decoder = new TextDecoder();
+    for await (const msg of sub) {
+      let envelope: import('@dsh-matrix/gateway').InboundEnvelope;
+      try {
+        envelope = JSON.parse(decoder.decode(msg.data)) as import('@dsh-matrix/gateway').InboundEnvelope;
+      } catch (err) {
+        this.options.log?.('信封解析失败，直接 ack 丢弃', { error: (err as Error).message });
+        msg.ack();
+        continue;
+      }
+
+      try {
+        const result = await this.bridge.handle(envelope);
+        if (result === 'busy') {
+          this.options.log?.('会话忙，延迟重投', { eventId: envelope.eventId });
+          msg.nak(5_000);
+        } else {
+          msg.ack();
+        }
+      } catch (err) {
+        this.options.log?.('执行失败，交回重投', { eventId: envelope.eventId, error: (err as Error).message });
+        msg.nak(10_000);
+      }
+    }
   }
 
   async stop(): Promise<void> {
-    throw new Error('TODO(MG-02): ImBridge.stop');
+    await this.sub?.unsubscribe();
+    await this.nc?.drain();
   }
-}
-
-export function isExpired(_envelope: InboundEnvelope, _now: number): boolean {
-  throw new Error('TODO(MG-02): isExpired');
 }
