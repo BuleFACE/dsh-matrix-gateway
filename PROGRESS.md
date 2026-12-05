@@ -2,14 +2,14 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 06:31 (CST)
+更新时间：2026-12-06 06:40 (CST)
 
 ## 当前状态
 
-- 分支 `main`，最近提交：`91d216a`（等待挂起）、`b726bd0`（e2e 脚本）、`dfef41f`（bridge 进程装配）、`ed1f69c`（分桶+切分）
-- 测试：**161 passed / 17 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**22 条**（6 条 tracking + 16 条子 issue）
-- 已关闭：MG-01 的 I1–I6、MG-02 的 I1–I9 全部（12–19）、#20 #21 #22 #23
+- 分支 `main`，最近提交：`1b17e5a`（指标）、`a224f3c`（审计）、`44f426f`（取消指令）、`e4a1459`（错误回执）
+- 测试：**167 passed / 18 spec**，`npm run typecheck` 干净
+- GitHub 未关 issue：**19 条**（6 tracking + 13 子 issue）
+- 已关闭：MG-01 I1–I6、MG-02 I1–I9 全部、#20 #21 #22 #23 #26 #27 #28 #31
 
 ### 链路现状（代码级已闭环）
 
@@ -33,22 +33,17 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS 信�
 
 ## 下一步（按序做，一条一轮）
 
-1. **#25 MG-03-I5**：`deploy/compose/e2e.sh` 一键脚本（检查容器 → 调 scripts/e2e.mjs → 汇总日志）；顺带把 `scripts/e2e.mjs` 在真机跑通
-2. **#24 MG-03-I4**：恢复与幂等端到端（重启网关后同 event_id 不重复执行、断线重投不双发）
-3. **MG-04**：
-   - #26 超时回执与错误渲染
-   - #27 取消（线程内"取消"→ DELETE /internal/sessions/:id）
-   - #28 审计落库与查询脚本（`audit_log` 表已在 schema.sql）
-   - #29 文件入站与出站（10MB 阈值、mxc 下载上传）
-   - #30 断线对账（C7 cursor 续传，outbound_cursor 表已有）
-   - #31 指标与结构化日志
-4. **MG-05**：
-   - #32 Dockerfile 多阶段构建（现在是骨架，直接 node 跑 .ts）
+1. **#25 MG-03-I5**：把 `deploy/compose/e2e.sh` + `scripts/e2e.mjs` 在真机跑通（容器健康 → 建房间 → 收回复），跑通后关单
+2. **#24 MG-03-I4**：恢复与幂等端到端（重启后同 event_id 不重复执行；断线重投不双发）
+3. **#29 MG-04-I4**：文件入站与出站（10MB 阈值、mxc 下载上传）
+4. **#30 MG-04-I5**：断线对账（`outbound_cursor` 已建表，接到 C7Stream 的 Last-Event-ID）
+5. **MG-05**：
+   - #32 Dockerfile 多阶段构建（现在是骨架，node 直接跑 .ts）
    - #33 k8s 清单（ARM64、双网络策略）
    - #34 离线包与 7z 分卷
    - #35 安全评审
    - #36 运维手册
-5. **收口**：docs/05 issue 索引状态列同步 → 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
+6. **收口**：docs/05 issue 索引状态列同步 → 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
 
 ## 数值口径（未拍板）
 
