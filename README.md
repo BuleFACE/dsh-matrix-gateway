@@ -51,6 +51,14 @@ npm test
 | [docs/02-行为契约-v3.md](docs/02-行为契约-v3.md) | 输入合并 / 等待追问 / 分条投递 / 随机化，含 Matrix 映射 |
 | [docs/03-批次与角色.md](docs/03-批次与角色.md) | MG-00～MG-05 批次、批负责人与 issue 负责人职责 |
 | [docs/04-联调手册.md](docs/04-联调手册.md) | 测试 VM 起停、C7 开关、Synapse 注册 |
+| [docs/05-issue索引.md](docs/05-issue索引.md) | 42 条 issue 与批次跟踪的编号索引 |
+
+## 看板与派工
+
+- Issue 看板：<https://github.com/BuleFACE/dsh-matrix-gateway/issues>
+- Milestone：MG-00 ～ MG-05，一批一个出口条件
+- 每一批一条 `[MG-0N] … 批次跟踪` issue（`role:batch-lead`），子 issue 挂 `role:issue-owner`
+- 批负责人只拆单、改单、验收、合并；issue 负责人只改自己 glob 内的文件
 
 ## 纪律
 
