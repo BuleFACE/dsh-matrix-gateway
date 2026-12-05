@@ -1,5 +1,5 @@
 import { PlatformClient, type Store } from '@dsh-matrix/gateway';
-import { connect, type JetStreamSubscription, type NatsConnection, nanos } from 'nats';
+import { AckPolicy, connect, type JetStreamSubscription, type NatsConnection, nanos } from 'nats';
 import { ImBridge, type ImBridgeDeps } from './bridge.js';
 
 export { ImBridge, isExpired, type HandleResult, type ImBridgeDeps } from './bridge.js';
@@ -53,11 +53,16 @@ export class BridgeRunner {
     const nc = await connect({ servers: this.options.natsUrl, name: 'im-bridge', maxReconnectAttempts: -1 });
     this.nc = nc;
     const js = nc.jetstream();
+    // 推模式 + durable + 固定 deliver_subject：重启后复用同一个消费者，
+    // queue 组保证以后多副本时不重复投递（nats.js 会把它同步成 deliver_group）。
     this.sub = await js.subscribe(this.options.filterSubject, {
       stream: this.options.stream,
+      queue: 'im-bridge',
       config: {
         durable_name: this.options.durableName,
         filter_subject: this.options.filterSubject,
+        deliver_subject: 'dsh.im-bridge.deliver',
+        ack_policy: AckPolicy.Explicit,
         ack_wait: nanos(this.options.ackWaitMs),
         max_deliver: this.options.maxDeliver,
       },
