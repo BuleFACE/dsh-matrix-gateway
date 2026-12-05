@@ -10,6 +10,17 @@ export interface SessionRow {
   readonly userId: string;
 }
 
+export interface AuditEntry {
+  readonly traceId: string;
+  readonly matrixEvent?: string;
+  readonly sessionId?: string;
+  readonly agentId: string;
+  readonly roomId: string;
+  readonly senderMxid: string;
+  readonly action: string;
+  readonly detail?: Record<string, unknown>;
+}
+
 export interface Store {
   /** 返回 true 表示首次见到；false 表示重复投递。 */
   markProcessed(input: { eventId: string; roomId: string; senderMxid: string }): Promise<boolean>;
@@ -17,6 +28,9 @@ export interface Store {
   putSession(row: SessionRow): Promise<void>;
   getCursor(sessionId: string): Promise<number>;
   setCursor(sessionId: string, cursor: number): Promise<void>;
+  writeAudit(entry: AuditEntry): Promise<void>;
+  /** 仅内存实现提供，测试与本地排查用。 */
+  listAudit?(): Promise<readonly AuditEntry[]>;
   close(): Promise<void>;
 }
 
@@ -31,6 +45,7 @@ export function createMemoryStore(): Store {
   const processed = new Set<string>();
   const sessions = new Map<string, SessionRow>();
   const cursors = new Map<string, number>();
+  const audit: AuditEntry[] = [];
   return {
     async markProcessed({ eventId }) {
       if (processed.has(eventId)) return false;
@@ -48,6 +63,12 @@ export function createMemoryStore(): Store {
     },
     async setCursor(sessionId, cursor) {
       cursors.set(sessionId, cursor);
+    },
+    async writeAudit(entry) {
+      audit.push(entry);
+    },
+    async listAudit() {
+      return audit;
     },
     async close() {},
   };
@@ -108,6 +129,24 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
          VALUES ($1, $2, now())
          ON CONFLICT (session_id) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = now()`,
         [sessionId, cursor],
+      );
+    },
+
+    async writeAudit(entry) {
+      await pool.query(
+        `INSERT INTO ${schema}.audit_log
+           (trace_id, matrix_event, session_id, agent_id, room_id, sender_mxid, action, detail)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
+        [
+          entry.traceId,
+          entry.matrixEvent ?? null,
+          entry.sessionId ?? null,
+          entry.agentId,
+          entry.roomId,
+          entry.senderMxid,
+          entry.action,
+          JSON.stringify(entry.detail ?? {}),
+        ],
       );
     },
 

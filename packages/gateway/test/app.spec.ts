@@ -151,6 +151,29 @@ describe('入站编排', () => {
     expect(published).toHaveLength(0);
   });
 
+  it('合并投递后写一条审计', async () => {
+    const clock = createFakeClock(0);
+    const store = createMemoryStore();
+    const app = new GatewayApp({
+      config: loadConfig(env),
+      store,
+      publisher: { async publish() {}, async close() {} },
+      platform: {} as PlatformClient,
+      rng: createSeededRng(17),
+      clock,
+    });
+
+    await app.handleEvent(evt('$audit', '记一下'));
+    clock.advance(1300);
+    await tick();
+
+    const audit = await store.listAudit?.();
+    expect(audit?.map((a) => a.action)).toContain('turn.published');
+    const entry = audit?.find((a) => a.action === 'turn.published');
+    expect(entry?.senderMxid).toBe('@alice:192.168.66.10');
+    expect(entry?.agentId).toBe('dsh-pilot');
+  });
+
   it('信封 deadline 等于 TTL 之后', async () => {
     const { app, clock, published } = await setup();
     await app.handleEvent(evt('$d', 'x'));

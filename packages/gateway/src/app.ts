@@ -55,6 +55,15 @@ export class GatewayApp {
     return agents.find((a) => a.rooms.length > 0 && a.rooms.includes(roomId)) ?? agents[0];
   }
 
+  /** 审计失败只记日志，不能阻断主流程。 */
+  private async audit(entry: Parameters<Store['writeAudit']>[0]): Promise<void> {
+    try {
+      await this.deps.store.writeAudit(entry);
+    } catch (err) {
+      this.deps.log?.('审计写入失败', { action: entry.action, error: (err as Error).message });
+    }
+  }
+
   async handleTransaction(_txnId: string, events: readonly MatrixEvent[]): Promise<void> {
     for (const event of events) {
       try {
@@ -110,6 +119,16 @@ export class GatewayApp {
       if (session) {
         await this.deps.platform.deleteSession(session.sessionId, 'user-cancel');
         this.deps.log?.('用户取消', { sessionId: session.sessionId });
+        await this.audit({
+          traceId: event.event_id,
+          matrixEvent: event.event_id,
+          sessionId: session.sessionId,
+          agentId: agent.id,
+          roomId: event.room_id,
+          senderMxid: event.sender,
+          action: 'session.cancelled',
+          detail: { word: body.trim() },
+        });
       }
       return;
     }
@@ -166,6 +185,17 @@ export class GatewayApp {
       new TextEncoder().encode(JSON.stringify(envelope)),
       { msgId: envelope.eventId, ttlSeconds: this.deps.config.bus.inboundTtlSeconds },
     );
+
+    await this.audit({
+      traceId: envelope.traceId,
+      matrixEvent: envelope.eventId,
+      sessionId,
+      agentId,
+      roomId,
+      senderMxid,
+      action: 'turn.published',
+      detail: { textLength: turn.text.length, messageCount: turn.messageIds.length },
+    });
   }
 
   /** 停机前把桶里剩的都冲出去。 */
