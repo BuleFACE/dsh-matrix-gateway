@@ -2,48 +2,48 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 06:40 (CST)
+更新时间：2026-12-06 08:05 (CST)
 
 ## 当前状态
 
-- 分支 `main`，最近提交：`1b17e5a`（指标）、`a224f3c`（审计）、`44f426f`（取消指令）、`e4a1459`（错误回执）
-- 测试：**167 passed / 18 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**19 条**（6 tracking + 13 子 issue）
-- 已关闭：MG-01 I1–I6、MG-02 I1–I9 全部、#20 #21 #22 #23 #26 #27 #28 #31
+- 分支 `main`，最近提交：`095550b`（一键 e2e）、`8001341`（会话自愈）、`89300fe`（按 agent 身份代发）、`5bb5b3c`（事件归一）、`28f62a5`（Dockerfile 多阶段）
+- 测试：**172 passed / 18 spec**，`npm run typecheck` 干净
+- GitHub 未关 issue：**17 条**（6 tracking + 11 子 issue）
+- 已关闭：MG-01 I1–I6、MG-02 I1–I9 全部、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
 
-### 链路现状（代码级已闭环）
+### 链路现状（真机跑通 ✅）
 
 ```
-Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS 信封
-   → im-bridge 消费 → platform.turn(NDJSON) → RunAggregator
-   → parseDsl → splitLongSegments → Dispatcher → MatrixSender(AS 代发)
+Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_EVENTS
+   → im-bridge 消费 → platform.turn(NDJSON) → normalizeEvent
+   → parseDsl → splitLongSegments → Dispatcher → MatrixSender(按 agent 身份代发)
                                         ↘ wait 段挂起 → 到期补投 / 用户追问撤销
 ```
 
-- `packages/gateway`：config/trigger/bus/nats/http/store/platform/identity/matrix/app/outbound-pipeline 全部实现
-- `packages/im-bridge`：`ImBridge.handle` + `BridgeRunner` + `startBridge` 独立进程装配
-- `deploy/compose/docker-compose.yaml`：`im-bridge` 服务已挂双网络、env 补齐（含 MATRIX_AS_TOKEN / C7 / PG）
-- `scripts/e2e.mjs`：建临时房间 → 发消息 → 轮询回复，退出码判定（未在真机跑过）
+- `scripts/e2e.sh`：一键（容器检查 → 健康 → `scripts/e2e.mjs`），2026-12-06 真机跑通，7s 收到回复
+- `deploy/docker/Dockerfile`：多阶段（deps/build/runtime），镜像 **233MB**，运行镜像只带 dist + prod 依赖，`USER node`
+- 测试机部署：compose project `dsh-mg`，文件 `/home/raticat/dsh-mg/deploy/compose/docker-compose.yaml`，`.env` 在**同目录**（含 4 个 token + MATRIX_SERVER_NAME/MATRIX_HS_URL；源码重解包后必须重传）
 
 ## 环境已做的变更（测试机 192.168.66.10）
 
 - `platform-core` 注入 6 个 `DSH__C7__*`（备份 `docker-compose.yml.bak-1206`），`/agui/snapshot` 已从 404 → 401
+- `platform-core` **引擎适配器临时切 `mock`**（`DSH__ENGINE__ADAPTER: "mock"`，备份 `docker-compose.yml.bak-mg-mock`）：原 `dsh-bridge` 缺模型端点，turn 报 `INITIALIZE_FAILED: Invalid URL`。接真实引擎时切回
 - Synapse 挂 AS：`/home/raticat/matrix/synapse-data/registration.yaml`；`homeserver.yaml` 追加 `app_service_config_files`（备份 `.bak-1206`）
-- AS 命名空间独占已验证：`dsh-probe` 注册返回 `M_EXCLUSIVE`
+- **AS token 实际值（2026-12-06 校验）**：as_token=`19c272a5ec174f59ca58647e246de4fbbba290da1ec067e7505bc87992521191`，hs_token=`771dbb98d872217d73867278ec63270a2cca9f2534ad36e38f8a92a4eb8b6d1f`（早期笔记里的 0cafbf/38165 已失效）
+- AS 命名空间独占：注册 `dsh-probe` 返回 `M_EXCLUSIVE`；e2e 用户必须用非 `dsh-` 前缀
+- platform-core 内部令牌 = `DSH__ARCHIVE__INTERNALTOKEN` = `0d7047feb296d30b5f0bbf67402a6063`
 
 ## 下一步（按序做，一条一轮）
 
-1. **#25 MG-03-I5**：把 `deploy/compose/e2e.sh` + `scripts/e2e.mjs` 在真机跑通（容器健康 → 建房间 → 收回复），跑通后关单
-2. **#24 MG-03-I4**：恢复与幂等端到端（重启后同 event_id 不重复执行；断线重投不双发）
-3. **#29 MG-04-I4**：文件入站与出站（10MB 阈值、mxc 下载上传）
-4. **#30 MG-04-I5**：断线对账（`outbound_cursor` 已建表，接到 C7Stream 的 Last-Event-ID）
-5. **MG-05**：
-   - #32 Dockerfile 多阶段构建（现在是骨架，node 直接跑 .ts）
+1. **#24 MG-03-I4**：恢复与幂等端到端（重启网关后同 event_id 不重复执行；断线重投不双发；会话自愈已做，补 kill -9 重启场景）
+2. **#29 MG-04-I4**：文件入站与出站（10MB 阈值、mxc 下载上传）
+3. **#30 MG-04-I5**：断线对账（`outbound_cursor` 已建表，接到 C7Stream 的 Last-Event-ID）
+4. **MG-05**：
    - #33 k8s 清单（ARM64、双网络策略）
    - #34 离线包与 7z 分卷
    - #35 安全评审
    - #36 运维手册
-6. **收口**：docs/05 issue 索引状态列同步 → 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
+5. **收口**：docs/05 issue 索引状态列同步 → 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
 
 ## 数值口径（未拍板）
 
@@ -68,6 +68,9 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS 信�
 | 关 issue | `node .work\gh.mjs close <n>` |
 | 批量关 | `node .work\batch-close.mjs`（改完 items 再跑） |
 | VM 执行 | `python C:\Users\MR\AppData\Local\Temp\mm_vm.py "命令"` |
+| VM 传文件 | `python C:\Users\MR\AppData\Local\Temp\mm_put.py <本地> <远端>` |
+| 重新部署 | 本地 `git archive` 打包 → 上传 → VM 上 `rm -rf ~/dsh-mg && tar xzf` → `docker build -f deploy/docker/Dockerfile -t dsh-matrix-gateway:dev .` → 重传 `.env` → `docker compose -p dsh-mg up -d` |
+| 一键验收 | VM 上 `cd ~/dsh-mg && bash scripts/e2e.sh` |
 
 ## 踩过的坑
 
@@ -77,3 +80,9 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS 信�
 - PowerShell 双引号字符串里的 `\n` 是字面量，改多行代码要用 Edit 工具，别用 Replace
 - `Rng` 是函数 `rng()`，不是对象方法
 - `.work/lock` 残留：先确认没有 node 进程再删
+- **Node 24 不支持 `.js → .ts` 说明符解析**：运行镜像必须构建期 tsc 出 `dist`（`tsconfig.build.json` + `deploy/docker/prepare-runtime.mjs`）
+- **nats.js 裸 `config` 绑 durable 时 `deliverTo` 不生效**：消费者 pending 永远不推；必须 `consumerOpts()` + `deliverTo`（`packages/im-bridge/src/index.ts`）
+- **`@dsh-*` 是自激命名空间**：e2e 测试用户不能用这个前缀，否则网关按 `self` 丢弃
+- **AS sender 不在房里**：出站必须以智能体 localpart 发（信封 `agentLocalpart`），用 `@dsh-gateway` 会 `M_FORBIDDEN`
+- **platform-core 重启后 session 失效只报 NDJSON error**：bridge 需识别 `已关闭/不存在` 并重开重试
+- 测试机 platform-core 目前是 `DSH__ENGINE__ADAPTER=mock`，回复内容是 mock 文本，不代表模型能力
