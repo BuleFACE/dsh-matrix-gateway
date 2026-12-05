@@ -1,5 +1,5 @@
 import { PlatformClient, type Store } from '@dsh-matrix/gateway';
-import { AckPolicy, connect, type JetStreamSubscription, type NatsConnection, nanos } from 'nats';
+import { connect, consumerOpts, type JetStreamSubscription, type NatsConnection } from 'nats';
 import { ImBridge, type ImBridgeDeps } from './bridge.js';
 
 export { ImBridge, isExpired, type HandleResult, type ImBridgeDeps } from './bridge.js';
@@ -53,20 +53,19 @@ export class BridgeRunner {
     const nc = await connect({ servers: this.options.natsUrl, name: 'im-bridge', maxReconnectAttempts: -1 });
     this.nc = nc;
     const js = nc.jetstream();
-    // 推模式 + durable + 固定 deliver_subject：重启后复用同一个消费者，
-    // queue 组保证以后多副本时不重复投递（nats.js 会把它同步成 deliver_group）。
-    this.sub = await js.subscribe(this.options.filterSubject, {
-      stream: this.options.stream,
-      queue: 'im-bridge',
-      config: {
-        durable_name: this.options.durableName,
-        filter_subject: this.options.filterSubject,
-        deliver_subject: 'dsh.im-bridge.deliver',
-        ack_policy: AckPolicy.Explicit,
-        ack_wait: nanos(this.options.ackWaitMs),
-        max_deliver: this.options.maxDeliver,
-      },
-    });
+    // 用 consumerOpts 构造：裸 config 绑定 durable 时 deliverTo 不会生效，
+    // 服务器侧会显示 pending 但永远不推。固定 deliver_subject 让重启复用同一消费者。
+    // 多副本要再加 opts.queue(...)（= deliver_group），当前单副本不设。
+    const opts = consumerOpts();
+    opts.durable(this.options.durableName);
+    opts.ackExplicit();
+    opts.manualAck();
+    opts.deliverTo('dsh.im-bridge.deliver');
+    opts.filterSubject(this.options.filterSubject);
+    opts.ackWait(this.options.ackWaitMs);
+    opts.maxDeliver(this.options.maxDeliver);
+
+    this.sub = await js.subscribe(this.options.filterSubject, opts);
     void this.pump();
   }
 
