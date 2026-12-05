@@ -8,3 +8,6 @@ coverage/
 .DS_Store
 Thumbs.db
 *.tsbuildinfo
+
+# 本机运维脚本与凭据，不入仓
+.work/
