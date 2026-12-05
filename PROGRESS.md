@@ -30,30 +30,46 @@
 
 ## 下一步（按顺序）
 
-### 1. MG-02-I1 配置层 + I4 触发判定（纯逻辑，先做）
+### 已完成（本会话）
 
-- `packages/gateway/src/config.ts`：环境变量读取 + fail-closed（缺 token 直接抛）
-- `packages/gateway/src/trigger.ts`：7 条触发规则 + 单测
-- 补齐 `test/config.spec.ts`、`test/trigger.spec.ts`
+- `config.ts`：fail-closed 配置 + agents 解析 + 脱敏
+- `trigger.ts`：7 条触发规则 + sessionKey
+- `bus.ts`：信封构造 + subject + 发布头（`Publisher` 接口可注入）
+- `outbound.ts`：`RunAggregator` + `parseSseChunk` + `C7Stream`（退避重连、Last-Event-ID）
+- 全仓 114 个测试绿
 
-### 2. MG-02-I2 事务接入与幂等
+### 1. 接真 NATS（I6，先做）
 
-- `gateway/src/http.ts`：PUT `/_matrix/app/v1/transactions/:txnId`，校验 `hs_token`
-- `gateway/src/store.ts` + `schema.sql`（已有）：`processed_events` 幂等
-- 返回 `{}` 必须在 10s 内，重活异步
+```powershell
+npm i nats -w @dsh-matrix/gateway
+```
 
-### 3. MG-02-I3 虚拟用户供给
+在 `bus.ts` 加 `createNatsPublisher(url)`：`connect()` → `jetstream()` → `js.publish(subject, data, { msgID, headers })`。
+验收：`nats stream view ORG_EVENTS` 能看到信封；同 eventId 发两次只入库一条（duplicate window）。
 
-- `identity.ts`：`register`（AS 身份）、`profile`、`join`
-- 注意 Synapse 注册限流，失败要退避重试
+### 2. HTTP 事务入口（I2）
 
-### 4. MG-02-I5–I9
+- `PUT /_matrix/app/v1/transactions/:txnId`，`?access_token=<hs_token>` 或 Bearer 校验
+- 10 秒内必须返回 `{}`；解析 `events[]`，逐条判定，重活丢队列
+- `processed_events` 幂等（先 INSERT ... ON CONFLICT DO NOTHING，返回行数决定是否处理）
+- 需要 `pg` 依赖
 
-会话映射 → 入站信封 → im-bridge 消费者 → C7 出站 → 渲染。
+### 3. 虚拟用户供给（I3）
 
-### 5. MG-03 之后
+- `POST /_matrix/client/v3/register?kind=user`（AS 身份，`username` 不带 @）
+- `PUT /_matrix/client/v3/profile/:userId/displayname`、`avatar_url`
+- `POST /_matrix/client/v3/join/:roomIdOrAlias`
+- Synapse 注册有限流，失败按 1s/2s/4s 退避
 
-端到端脚本、错误/取消/审计、生产化。
+### 4. 会话映射 + im-bridge 消费者（I5 / I7）
+
+- `session_map` 表：map_key = `agentId|roomId|threadRoot|userId`
+- bridge 消费 `dsh.org.>` 里 `business.im-inbound`，调 `POST /internal/sessions/:id/turns`，读到 NDJSON 结束再 ack
+- 409 SESSION_BUSY → nak 延迟重投
+
+### 5. 端到端（I9 / MG-03）
+
+Element 里 @dsh-pilot 一句话，走完整链路出回复；再补 DSL 分条与 wait。
 
 ## 关键约束
 
