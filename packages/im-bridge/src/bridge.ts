@@ -23,6 +23,8 @@ export interface ImBridgeDeps {
   readonly onRun?: (envelope: InboundEnvelope, events: readonly Record<string, unknown>[]) => Promise<void>;
   /** 用户新消息到达时撤掉上一轮挂起的追问段。 */
   readonly cancelPending?: (sessionId: string) => void;
+  /** 执行失败（含超时）时的回执出口，抛错仍交给重投。 */
+  readonly onError?: (envelope: InboundEnvelope, error: Error) => Promise<void>;
   readonly onExpired?: (envelope: InboundEnvelope) => Promise<void>;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
@@ -84,6 +86,7 @@ export class ImBridge {
       await this.deps.platform.turn(sessionId, envelope.text, (ev) => events.push(ev));
     } catch (err) {
       if (err instanceof SessionBusyError) return 'busy';
+      await this.deps.onError?.(envelope, err instanceof Error ? err : new Error(String(err)));
       throw err;
     }
 

@@ -83,6 +83,23 @@ describe('ImBridge', () => {
     expect(onExpired).toHaveBeenCalledOnce();
   });
 
+  it('执行失败会先回执再抛出（交给重投）', async () => {
+    const onError = vi.fn(async (_env: InboundEnvelope, _err: Error) => {});
+    const bridge = new ImBridge({
+      platform: platformStub({
+        async turn() {
+          throw new Error('turn timeout 30000ms');
+        },
+      } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+      onError,
+    });
+
+    await expect(bridge.handle(envelope())).rejects.toThrow('turn timeout');
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError.mock.calls[0]?.[1].message).toBe('turn timeout 30000ms');
+  });
+
   it('会话忙返回 busy，不吞异常', async () => {
     const bridge = new ImBridge({
       platform: platformStub({

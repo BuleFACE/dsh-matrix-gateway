@@ -49,6 +49,16 @@ export async function startBridge(env: NodeJS.ProcessEnv = process.env): Promise
     onExpired: async (envelope: InboundEnvelope) => {
       log('信封过期', { eventId: envelope.eventId });
     },
+    onError: async (envelope: InboundEnvelope, error: Error) => {
+      log('执行失败', { eventId: envelope.eventId, error: error.message });
+      await sender
+        .sendMessage({
+          roomId: envelope.matrix.roomId,
+          ...(envelope.matrix.threadRoot ? { threadRoot: envelope.matrix.threadRoot } : {}),
+          text: '⚠️ 这轮执行超时或出错了，稍后会自动重试；如果一直没回，请再发一次。',
+        })
+        .catch(() => {});
+    },
     log,
   });
 
