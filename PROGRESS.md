@@ -8,7 +8,7 @@
 
 - 分支 `main`，最近提交：`095550b`（一键 e2e）、`8001341`（会话自愈）、`89300fe`（按 agent 身份代发）、`5bb5b3c`（事件归一）、`28f62a5`（Dockerfile 多阶段）
 - 测试：**172 passed / 18 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**17 条**（6 tracking + 11 子 issue）
+- GitHub 未关 issue：**16 条**（6 tracking + 10 子 issue）
 - 已关闭：MG-01 I1–I6、MG-02 I1–I9 全部、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
 
 ### 链路现状（真机跑通 ✅）
