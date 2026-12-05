@@ -21,6 +21,8 @@ export interface ImBridgeDeps {
   readonly now?: () => number;
   /** 一轮执行产生的事件，交给网关出站渲染。 */
   readonly onRun?: (envelope: InboundEnvelope, events: readonly Record<string, unknown>[]) => Promise<void>;
+  /** 用户新消息到达时撤掉上一轮挂起的追问段。 */
+  readonly cancelPending?: (sessionId: string) => void;
   readonly onExpired?: (envelope: InboundEnvelope) => Promise<void>;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
@@ -75,6 +77,8 @@ export class ImBridge {
       sessionId = known.sessionId;
     }
 
+    this.deps.cancelPending?.(sessionId);
+
     const events: Record<string, unknown>[] = [];
     try {
       await this.deps.platform.turn(sessionId, envelope.text, (ev) => events.push(ev));
@@ -93,3 +97,4 @@ export function isExpired(envelope: InboundEnvelope, now: number): boolean {
   if (Number.isNaN(deadline)) return false;
   return deadline <= now;
 }
+

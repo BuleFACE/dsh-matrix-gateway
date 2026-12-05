@@ -20,6 +20,7 @@ export interface BridgeRunnerOptions extends BridgeOptions {
   readonly store: Store;
   readonly onRun?: (envelope: import('@dsh-matrix/gateway').InboundEnvelope, events: readonly Record<string, unknown>[]) => Promise<void>;
   readonly onExpired?: (envelope: import('@dsh-matrix/gateway').InboundEnvelope) => Promise<void>;
+  readonly cancelPending?: (sessionId: string) => void;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -40,6 +41,7 @@ export class BridgeRunner {
       store: options.store,
       ...(options.onRun ? { onRun: options.onRun } : {}),
       ...(options.onExpired ? { onExpired: options.onExpired } : {}),
+      ...(options.cancelPending ? { cancelPending: options.cancelPending } : {}),
       ...(options.log ? { log: options.log } : {}),
     };
     this.bridge = new ImBridge(deps);

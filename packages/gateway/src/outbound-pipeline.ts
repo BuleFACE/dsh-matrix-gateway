@@ -54,19 +54,37 @@ export interface DeliverResult {
   readonly error?: string;
 }
 
+interface PendingWait {
+  readonly timer: ReturnType<typeof setTimeout>;
+  readonly tail: readonly Segment[];
+  readonly roomId: string;
+  readonly threadRoot: string;
+  readonly sourceEventId: string;
+}
+
 /**
  * 出站链路：run 事件 → 聚合 → DSL → 分条投递。
  *
- * 等待（::(wait)）只负责停下并报告；真正的"等用户追问"由等待器接管，
- * 这一段留给 MG-03-I3 接线。
+ * `::(wait)` 之后的正文挂起，到期再投；用户中途追问则调 `cancelWait` 撤下，
+ * 由新一轮 run 接管（输入合并语义在入站侧）。
  */
 export class OutboundPipeline {
   private readonly deps: OutboundPipelineDeps;
   private readonly clock: Clock;
+  private readonly pending = new Map<string, PendingWait>();
 
   constructor(deps: OutboundPipelineDeps) {
     this.deps = deps;
     this.clock = deps.clock ?? systemClock();
+  }
+
+  /** 撤下某会话挂起的追问段，返回是否真的撤掉了。 */
+  cancelWait(sessionId: string): boolean {
+    const pending = this.pending.get(sessionId);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    this.pending.delete(sessionId);
+    return true;
   }
 
   async deliver(envelope: InboundEnvelope, events: readonly AgUiEvent[]): Promise<DeliverResult> {
@@ -94,6 +112,67 @@ export class OutboundPipeline {
     if (warnings.length > 0) this.deps.log?.('DSL 告警', { warnings });
     const chunks = splitLongSegments(segments);
 
+    const waitIndex = chunks.findIndex((s) => s.kind === 'wait');
+    const { sent, stoppedAtWait } = await this.runSegments(
+      envelope.sessionId,
+      roomId,
+      threadRoot,
+      chunks,
+      envelope.matrix.eventId,
+    );
+
+    if (stoppedAtWait) {
+      const waitSegment = waitIndex >= 0 ? chunks[waitIndex] : undefined;
+      const tail = waitIndex >= 0 ? chunks.slice(waitIndex + 1) : [];
+      if (waitSegment && waitSegment.kind === 'wait' && tail.length > 0) {
+        const delayMs = this.sampleWaitMs(waitSegment);
+        this.armWait(envelope.sessionId, roomId, threadRoot, tail, delayMs, envelope.matrix.eventId);
+        this.deps.log?.('进入等待', { sessionId: envelope.sessionId, delayMs, pending: tail.length });
+      }
+    }
+
+    return { delivered: sent, stoppedAtWait, hasWait };
+  }
+
+  private sampleWaitMs(segment: Extract<Segment, { kind: 'wait' }>): number {
+    if (segment.useDefault) {
+      // 缺省等待：对数正态中位 80s、σ 0.45、截断 45–150s（契约 §3）
+      const median = 80_000;
+      const sigma = 0.45;
+      const normal = Math.sqrt(-2 * Math.log(Math.max(1e-9, 1 - this.deps.rng()))) * Math.cos(2 * Math.PI * this.deps.rng());
+      const sampled = median * Math.exp(sigma * normal);
+      return Math.min(150_000, Math.max(45_000, Math.round(sampled)));
+    }
+    const { minMs, maxMs } = segment;
+    return Math.round(minMs + (maxMs - minMs) * this.deps.rng());
+  }
+
+  private armWait(
+    sessionId: string,
+    roomId: string,
+    threadRoot: string,
+    tail: readonly Segment[],
+    delayMs: number,
+    sourceEventId: string,
+  ): void {
+    this.cancelWait(sessionId);
+    const timer = setTimeout(() => {
+      this.pending.delete(sessionId);
+      void this.runSegments(sessionId, roomId, threadRoot, tail, sourceEventId).catch((err: unknown) => {
+        this.deps.log?.('追问投递失败', { sessionId, error: (err as Error).message });
+      });
+    }, delayMs);
+    this.pending.set(sessionId, { timer, tail, roomId, threadRoot, sourceEventId });
+  }
+
+  private async runSegments(
+    sessionId: string,
+    roomId: string,
+    threadRoot: string,
+    segments: readonly Segment[],
+    sourceEventId: string,
+  ): Promise<{ sent: number; stoppedAtWait: boolean }> {
+    const sender = this.deps.sender;
     const dispatcher = new Dispatcher({
       rng: this.deps.rng,
       clock: this.clock,
@@ -104,15 +183,15 @@ export class OutboundPipeline {
             threadRoot ? { roomId, text: payload.text, threadRoot } : { roomId, text: payload.text },
           );
         } else {
-          await sender.react({ roomId, eventId: envelope.matrix.eventId, emoji: payload.emoji });
+          await sender.react({ roomId, eventId: sourceEventId, emoji: payload.emoji });
         }
       },
       typing: (_sessionKey, on) => {
         void sender.setTyping(roomId, on).catch(() => {});
       },
     });
-
-    const { sent, stoppedAtWait } = await dispatcher.run(envelope.sessionId, chunks);
-    return { delivered: sent, stoppedAtWait, hasWait };
+    return dispatcher.run(sessionId, segments);
   }
 }
+
+

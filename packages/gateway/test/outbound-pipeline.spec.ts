@@ -125,6 +125,60 @@ describe('出站链路', () => {
     expect(react).toHaveBeenCalledOnce();
   });
 
+  it('wait 到期后补投后续段落', async () => {
+    vi.useFakeTimers();
+    try {
+      const clock = createFakeClock(0);
+      const { target, sent } = stubTarget();
+      const pipeline = new OutboundPipeline({
+        sender: target,
+        rng: createSeededRng(21),
+        clock,
+        sleep: async (ms) => clock.advance(ms),
+      });
+
+      const result = await pipeline.deliver(envelope(), [
+        { type: 'RUN_STARTED' },
+        { type: 'TEXT_MESSAGE_CONTENT', delta: '第一条::(wait 30s)::追问内容' },
+        { type: 'RUN_FINISHED' },
+      ]);
+      expect(result.stoppedAtWait).toBe(true);
+      expect(sent).toEqual(['第一条']);
+
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(sent).toEqual(['第一条', '追问内容']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('用户追问前可以撤掉挂起段', async () => {
+    vi.useFakeTimers();
+    try {
+      const clock = createFakeClock(0);
+      const { target, sent } = stubTarget();
+      const pipeline = new OutboundPipeline({
+        sender: target,
+        rng: createSeededRng(21),
+        clock,
+        sleep: async (ms) => clock.advance(ms),
+      });
+
+      await pipeline.deliver(envelope(), [
+        { type: 'RUN_STARTED' },
+        { type: 'TEXT_MESSAGE_CONTENT', delta: '第一条::(wait 30s)::不该出现' },
+        { type: 'RUN_FINISHED' },
+      ]);
+
+      expect(pipeline.cancelWait('im-dm-0123456789abcdef0123456789abcdef')).toBe(true);
+      expect(pipeline.cancelWait('im-dm-0123456789abcdef0123456789abcdef')).toBe(false);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(sent).toEqual(['第一条']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('超长文本切成多条且不丢字', async () => {
     const clock = createFakeClock(0);
     const { target, sent } = stubTarget();

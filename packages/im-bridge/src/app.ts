@@ -39,6 +39,9 @@ export async function startBridge(env: NodeJS.ProcessEnv = process.env): Promise
     ackWaitMs: Number(env['GW_BRIDGE_ACK_WAIT_MS'] ?? 600_000),
     maxDeliver: Number(env['GW_BRIDGE_MAX_DELIVER'] ?? 5),
     store,
+    cancelPending: (sessionId: string) => {
+      if (pipeline.cancelWait(sessionId)) log('撤销挂起追问', { sessionId });
+    },
     onRun: async (envelope: InboundEnvelope, events: readonly Record<string, unknown>[]) => {
       const result = await pipeline.deliver(envelope, events as AgUiEvent[]);
       log('出站完成', { sessionId: envelope.sessionId, delivered: result.delivered, wait: result.stoppedAtWait });
@@ -59,3 +62,4 @@ export async function startBridge(env: NodeJS.ProcessEnv = process.env): Promise
     },
   };
 }
+
