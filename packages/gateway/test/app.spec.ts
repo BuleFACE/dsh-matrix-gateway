@@ -1,0 +1,126 @@
+import { createFakeClock, createSeededRng } from '@dsh-matrix/behavior';
+import { describe, expect, it } from 'vitest';
+import { GatewayApp } from '../src/app.js';
+import type { InboundEnvelope, Publisher } from '../src/bus.js';
+import { loadConfig } from '../src/config.js';
+import type { MatrixEvent } from '../src/http.js';
+import type { PlatformClient } from '../src/platform.js';
+import { createMemoryStore } from '../src/store.js';
+
+const env = {
+  MATRIX_SERVER_NAME: '192.168.66.10',
+  MATRIX_AS_TOKEN: 'as',
+  MATRIX_HS_TOKEN: 'hs',
+  PLATFORM_INTERNAL_TOKEN: 'p',
+  C7_INTERNAL_TOKEN: 'c',
+  GW_PG_URL: 'postgres://x',
+  DSH_ORG_ID: 'corp',
+};
+
+function evt(id: string, body: string, overrides: Partial<MatrixEvent> = {}): MatrixEvent {
+  return {
+    event_id: id,
+    room_id: '!dm-dsh-pilot:192.168.66.10',
+    sender: '@alice:192.168.66.10',
+    type: 'm.room.message',
+    content: { msgtype: 'm.text', body },
+    ...overrides,
+  };
+}
+
+async function setup() {
+  const clock = createFakeClock(0);
+  const published: Array<{ subject: string; envelope: InboundEnvelope; msgId: string }> = [];
+  const publisher: Publisher = {
+    async publish(subject, data, options) {
+      published.push({
+        subject,
+        envelope: JSON.parse(new TextDecoder().decode(data)) as InboundEnvelope,
+        msgId: options.msgId,
+      });
+    },
+    async close() {},
+  };
+  const app = new GatewayApp({
+    config: loadConfig(env),
+    store: createMemoryStore(),
+    publisher,
+    platform: {} as PlatformClient,
+    rng: createSeededRng(7),
+    clock,
+  });
+  return { app, clock, published };
+}
+
+const tick = () => new Promise<void>((r) => setImmediate(r));
+
+describe('入站编排', () => {
+  it('三条消息合成一个信封，subject 与 subjectRef 正确', async () => {
+    const { app, clock, published } = await setup();
+    await app.handleEvent(evt('$1', '那个报告我看了'));
+    clock.advance(500);
+    await app.handleEvent(evt('$2', '数据好像不对'));
+    clock.advance(500);
+    await app.handleEvent(evt('$3', '你看下第三页'));
+    clock.advance(1300);
+    await tick();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.subject).toBe('dsh.org.corp.business.im-inbound');
+    expect(published[0]?.msgId).toBe('$1');
+    expect(published[0]?.envelope.subjectRef).toBe('agent:dsh-pilot');
+    expect(published[0]?.envelope.text).toBe('那个报告我看了\n数据好像不对\n你看下第三页');
+  });
+
+  it('重复 event_id 只处理一次', async () => {
+    const { app, clock, published } = await setup();
+    await app.handleEvent(evt('$dup', '在吗'));
+    await app.handleEvent(evt('$dup', '在吗'));
+    clock.advance(1300);
+    await tick();
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.text).toBe('在吗');
+  });
+
+  it('非消息事件不触发', async () => {
+    const { app, clock, published } = await setup();
+    await app.handleEvent(evt('$r', '', { type: 'm.room.member' }));
+    clock.advance(5000);
+    await tick();
+    expect(published).toHaveLength(0);
+  });
+
+  it('@dsh-* 自己的消息不触发', async () => {
+    const { app, clock, published } = await setup();
+    await app.handleEvent(evt('$self', '我是机器人', { sender: '@dsh-pilot:192.168.66.10' }));
+    clock.advance(5000);
+    await tick();
+    expect(published).toHaveLength(0);
+  });
+
+  it('会话键确定且可复用', async () => {
+    const { app, clock, published } = await setup();
+    await app.handleEvent(evt('$a', '第一次'));
+    clock.advance(1300);
+    await tick();
+    await app.handleEvent(evt('$b', '第二次'));
+    clock.advance(1300);
+    await tick();
+
+    expect(published).toHaveLength(2);
+    expect(published[0]?.envelope.sessionId).toBe(published[1]?.envelope.sessionId);
+    expect(published[0]?.envelope.sessionId).toMatch(/^im-dm-[0-9a-f]{32}$/);
+  });
+
+  it('信封 deadline 等于 TTL 之后', async () => {
+    const { app, clock, published } = await setup();
+    await app.handleEvent(evt('$d', 'x'));
+    clock.advance(1300);
+    await tick();
+    const env0 = published[0]?.envelope;
+    expect(env0).toBeDefined();
+    if (!env0) return;
+    const delta = Date.parse(env0.deadline) - Date.parse(env0.occurredAt);
+    expect(delta).toBe(300_000);
+  });
+});

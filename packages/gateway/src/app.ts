@@ -1,0 +1,158 @@
+import { type Clock, Merger, type MergedTurn, type Rng, systemClock } from '@dsh-matrix/behavior';
+import { buildInboundEnvelope, inboundSubject, type InboundEnvelope, type Publisher } from './bus.js';
+import type { AgentSpec, GatewayConfig } from './config.js';
+import type { MatrixEvent } from './http.js';
+import type { PlatformClient } from './platform.js';
+import { buildSessionKey, evaluateTrigger } from './trigger.js';
+import { sessionMapKey, type Store } from './store.js';
+
+/**
+ * 入站编排：事务 → 触发判定 → 幂等 → 短窗合并 → 会话映射 → 总线。
+ * 出站（C7 → DSL → 投递）在下一层接线，这里只负责把 turn 送进总线。
+ *
+ * 合并桶按 (orgId, senderId) 分（v3 契约），agent 维度单独记在 lastAgent 里；
+ * 单 agent 部署下完全等价，多 agent 同人场景需要把 agent 编进 senderId。
+ */
+export interface GatewayAppDeps {
+  readonly config: GatewayConfig;
+  readonly store: Store;
+  readonly publisher: Publisher;
+  readonly platform: PlatformClient;
+  readonly rng: Rng;
+  readonly clock?: Clock;
+  readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
+}
+
+export class GatewayApp {
+  private readonly deps: GatewayAppDeps;
+  private readonly clock: Clock;
+  private readonly merger: Merger;
+  private readonly lastAgent = new Map<string, string>();
+  private readonly lastRoom = new Map<string, { roomId: string; threadRoot: string }>();
+
+  constructor(deps: GatewayAppDeps) {
+    this.deps = deps;
+    this.clock = deps.clock ?? systemClock();
+    this.merger = new Merger({
+      rng: deps.rng,
+      clock: this.clock,
+      shortWindow: deps.config.behavior.shortWindow,
+      hardCap: deps.config.behavior.hardCap,
+      maxPerBucket: deps.config.behavior.maxPerBucket,
+      resolveSessionKey: (orgId, senderId) => buildSessionKey('dm', `${orgId}|${senderId}`, 'all'),
+      onFlush: (turn) => this.onTurn(turn),
+    });
+  }
+
+  private agentForRoom(roomId: string): AgentSpec | undefined {
+    const { agents } = this.deps.config;
+    return agents.find((a) => a.rooms.length > 0 && a.rooms.includes(roomId)) ?? agents[0];
+  }
+
+  async handleTransaction(_txnId: string, events: readonly MatrixEvent[]): Promise<void> {
+    for (const event of events) {
+      try {
+        await this.handleEvent(event);
+      } catch (err) {
+        this.deps.log?.('事件处理失败', { eventId: event.event_id, error: (err as Error).message });
+      }
+    }
+  }
+
+  async handleEvent(event: MatrixEvent): Promise<void> {
+    const fresh = await this.deps.store.markProcessed({
+      eventId: event.event_id,
+      roomId: event.room_id,
+      senderMxid: event.sender,
+    });
+    if (!fresh) return;
+
+    const agent = this.agentForRoom(event.room_id);
+    if (!agent) return;
+
+    const content = event.content ?? {};
+    const relates = content['m.relates_to'];
+    const threadRoot =
+      relates && typeof relates === 'object' && typeof (relates as Record<string, unknown>)['event_id'] === 'string'
+        ? String((relates as Record<string, unknown>)['event_id'])
+        : event.event_id;
+
+    const decision = evaluateTrigger({
+      eventId: event.event_id,
+      roomId: event.room_id,
+      senderMxid: event.sender,
+      type: event.type,
+      content,
+      isDirect: agent.trigger.includes('dm') && !agent.rooms.some((r) => r === event.room_id),
+      agentMxid: `@${agent.localpart}:${this.deps.config.matrix.serverName}`,
+      agentLocalpart: agent.localpart,
+      allowedRooms: agent.rooms,
+      alreadyProcessed: false,
+      isRoomMember: true,
+    });
+
+    if (!decision.hit) {
+      this.deps.log?.('未触发', { eventId: event.event_id, reason: decision.reason });
+      return;
+    }
+
+    const body = typeof content['body'] === 'string' ? content['body'] : '';
+    this.lastAgent.set(event.sender, agent.id);
+    this.lastRoom.set(event.sender, { roomId: event.room_id, threadRoot });
+    this.merger.push({
+      orgId: this.deps.config.bus.orgId,
+      senderId: event.sender,
+      messageId: event.event_id,
+      text: body,
+      receivedAt: this.clock.now(),
+    });
+  }
+
+  private async onTurn(turn: MergedTurn): Promise<void> {
+    const agentId = this.lastAgent.get(turn.senderId) ?? this.deps.config.agents[0]?.id;
+    if (!agentId) return;
+
+    const meta = this.lastRoom.get(turn.senderId) ?? { roomId: '', threadRoot: '' };
+    const mapKey = sessionMapKey(agentId, meta.roomId, meta.threadRoot, turn.senderId);
+
+    let sessionId = (await this.deps.store.getSession(mapKey))?.sessionId;
+    if (!sessionId) {
+      sessionId = turn.sessionKey;
+      await this.deps.store.putSession({
+        mapKey,
+        sessionId,
+        agentId,
+        roomId: meta.roomId,
+        threadRoot: meta.threadRoot,
+        userId: turn.senderId,
+      });
+    }
+
+    const envelope: InboundEnvelope = buildInboundEnvelope({
+      orgId: turn.orgId,
+      eventId: turn.messageIds[0] ?? `evt-${this.clock.now()}`,
+      traceId: turn.messageIds[0] ?? `trace-${this.clock.now()}`,
+      sessionId,
+      userId: turn.senderId,
+      agentId,
+      roomId: meta.roomId,
+      threadRoot: meta.threadRoot,
+      senderMxid: turn.senderId,
+      text: turn.text,
+      occurredAt: this.clock.now(),
+      ttlSeconds: this.deps.config.bus.inboundTtlSeconds,
+    });
+
+    await this.deps.publisher.publish(
+      inboundSubject(this.deps.config.bus.eventPrefix, turn.orgId),
+      new TextEncoder().encode(JSON.stringify(envelope)),
+      { msgId: envelope.eventId, ttlSeconds: this.deps.config.bus.inboundTtlSeconds },
+    );
+  }
+
+  /** 停机前把桶里剩的都冲出去。 */
+  async close(): Promise<void> {
+    await this.merger.flushAll();
+    this.merger.dispose();
+  }
+}

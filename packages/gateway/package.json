@@ -6,6 +6,10 @@
   "main": "src/index.ts",
   "dependencies": {
     "@dsh-matrix/behavior": "*",
-    "nats": "^2.29.2"
+    "nats": "^2.29.2",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   }
 }
