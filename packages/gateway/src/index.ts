@@ -25,6 +25,8 @@ export { createNatsPublisher } from './nats.js';
 export { MatrixSender, type MatrixSenderOptions, type SendMessageInput, type ReactInput } from './matrix.js';
 export {
   OutboundPipeline,
+  splitLongSegments,
+  MESSAGE_LIMIT,
   type OutboundPipelineDeps,
   type OutboundTarget,
   type DeliverResult,

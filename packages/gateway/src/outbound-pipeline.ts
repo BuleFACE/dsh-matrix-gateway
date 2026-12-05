@@ -1,4 +1,4 @@
-import { type Clock, Dispatcher, parseDsl, type Rng, systemClock } from '@dsh-matrix/behavior';
+import { type Clock, Dispatcher, parseDsl, type Rng, type Segment, systemClock } from '@dsh-matrix/behavior';
 import type { InboundEnvelope } from './bus.js';
 import { RunAggregator, type AgUiEvent, type RunDone } from './outbound.js';
 
@@ -15,6 +15,36 @@ export interface OutboundPipelineDeps {
   readonly clock?: Clock;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
+}
+
+/** 单条消息上限，超出按段落切开，避免客户端折叠或服务端拒收。 */
+export const MESSAGE_LIMIT = 4000;
+
+function chunkText(text: string, limit: number): string[] {
+  const chunks: string[] = [];
+  let rest = text;
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf('\n', limit);
+    if (cut < limit * 0.5) cut = rest.lastIndexOf('。', limit);
+    if (cut < limit * 0.5) cut = limit;
+    chunks.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^\n+/, '');
+  }
+  if (rest.trim()) chunks.push(rest);
+  return chunks;
+}
+
+/** 把超长 message 段切成多条，其余段原样保留。 */
+export function splitLongSegments(segments: readonly Segment[], limit = MESSAGE_LIMIT): Segment[] {
+  const out: Segment[] = [];
+  for (const segment of segments) {
+    if (segment.kind !== 'message' || segment.text.length <= limit) {
+      out.push(segment);
+      continue;
+    }
+    for (const chunk of chunkText(segment.text, limit)) out.push({ kind: 'message', text: chunk });
+  }
+  return out;
 }
 
 export interface DeliverResult {
@@ -62,6 +92,7 @@ export class OutboundPipeline {
 
     const { segments, hasWait, warnings } = parseDsl(done.text);
     if (warnings.length > 0) this.deps.log?.('DSL 告警', { warnings });
+    const chunks = splitLongSegments(segments);
 
     const dispatcher = new Dispatcher({
       rng: this.deps.rng,
@@ -81,7 +112,7 @@ export class OutboundPipeline {
       },
     });
 
-    const { sent, stoppedAtWait } = await dispatcher.run(envelope.sessionId, segments);
+    const { sent, stoppedAtWait } = await dispatcher.run(envelope.sessionId, chunks);
     return { delivered: sent, stoppedAtWait, hasWait };
   }
 }

@@ -125,8 +125,30 @@ describe('出站链路', () => {
     expect(react).toHaveBeenCalledOnce();
   });
 
-  it('线程里回复带 threadRoot', async () => {
+  it('超长文本切成多条且不丢字', async () => {
     const clock = createFakeClock(0);
+    const { target, sent } = stubTarget();
+    const pipeline = new OutboundPipeline({
+      sender: target,
+      rng: createSeededRng(13),
+      clock,
+      sleep: async (ms) => clock.advance(ms),
+    });
+    const long = Array.from({ length: 400 }, (_, i) => `第${i}行：${'字'.repeat(20)}`).join('\n');
+    expect(long.length).toBeGreaterThan(4000);
+
+    await pipeline.deliver(envelope(), [
+      { type: 'RUN_STARTED' },
+      { type: 'TEXT_MESSAGE_CONTENT', delta: long },
+      { type: 'RUN_FINISHED' },
+    ]);
+
+    expect(sent.length).toBeGreaterThan(1);
+    for (const piece of sent) expect(piece.length).toBeLessThanOrEqual(4000);
+    expect(sent.join('').replace(/\n/g, '')).toBe(long.replace(/\n/g, ''));
+  });
+
+  it('线程里回复带 threadRoot', async () => {    const clock = createFakeClock(0);
     const { target, sent } = stubTarget();
     const threadRoots: Array<string | undefined> = [];
     target.sendMessage = async (input) => {

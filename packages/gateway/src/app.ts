@@ -28,7 +28,6 @@ export class GatewayApp {
   private readonly clock: Clock;
   private readonly merger: Merger;
   private readonly lastAgent = new Map<string, string>();
-  private readonly lastRoom = new Map<string, { roomId: string; threadRoot: string }>();
 
   constructor(deps: GatewayAppDeps) {
     this.deps = deps;
@@ -39,7 +38,11 @@ export class GatewayApp {
       shortWindow: deps.config.behavior.shortWindow,
       hardCap: deps.config.behavior.hardCap,
       maxPerBucket: deps.config.behavior.maxPerBucket,
-      resolveSessionKey: (orgId, senderId) => buildSessionKey('dm', `${orgId}|${senderId}`, 'all'),
+      // 桶 id 里编了 roomId / threadRoot，这里据此区分 DM 与线程两种会话。
+      resolveSessionKey: (orgId, bucketId) => {
+        const threadRoot = bucketId.split('\u0000')[2] ?? '';
+        return buildSessionKey(threadRoot ? 'thread' : 'dm', `${orgId}|${bucketId}`, 'all');
+      },
       onFlush: (turn) => this.onTurn(turn),
     });
   }
@@ -75,7 +78,7 @@ export class GatewayApp {
     const threadRoot =
       relates && typeof relates === 'object' && typeof (relates as Record<string, unknown>)['event_id'] === 'string'
         ? String((relates as Record<string, unknown>)['event_id'])
-        : event.event_id;
+        : '';
 
     const decision = evaluateTrigger({
       eventId: event.event_id,
@@ -97,11 +100,12 @@ export class GatewayApp {
     }
 
     const body = typeof content['body'] === 'string' ? content['body'] : '';
-    this.lastAgent.set(event.sender, agent.id);
-    this.lastRoom.set(event.sender, { roomId: event.room_id, threadRoot });
+    // 桶 id：发送者 + 房间 + 线程根，保证不同房间/线程互不串话
+    const bucketId = `${event.sender}\u0000${event.room_id}\u0000${threadRoot}`;
+    this.lastAgent.set(bucketId, agent.id);
     this.merger.push({
       orgId: this.deps.config.bus.orgId,
-      senderId: event.sender,
+      senderId: bucketId,
       messageId: event.event_id,
       text: body,
       receivedAt: this.clock.now(),
@@ -109,11 +113,11 @@ export class GatewayApp {
   }
 
   private async onTurn(turn: MergedTurn): Promise<void> {
+    const [senderMxid = turn.senderId, roomId = '', threadRoot = ''] = turn.senderId.split('\u0000');
     const agentId = this.lastAgent.get(turn.senderId) ?? this.deps.config.agents[0]?.id;
     if (!agentId) return;
 
-    const meta = this.lastRoom.get(turn.senderId) ?? { roomId: '', threadRoot: '' };
-    const mapKey = sessionMapKey(agentId, meta.roomId, meta.threadRoot, turn.senderId);
+    const mapKey = sessionMapKey(agentId, roomId, threadRoot, senderMxid);
 
     let sessionId = (await this.deps.store.getSession(mapKey))?.sessionId;
     if (!sessionId) {
@@ -122,9 +126,9 @@ export class GatewayApp {
         mapKey,
         sessionId,
         agentId,
-        roomId: meta.roomId,
-        threadRoot: meta.threadRoot,
-        userId: turn.senderId,
+        roomId,
+        threadRoot,
+        userId: senderMxid,
       });
     }
 
@@ -133,11 +137,11 @@ export class GatewayApp {
       eventId: turn.messageIds[0] ?? `evt-${this.clock.now()}`,
       traceId: turn.messageIds[0] ?? `trace-${this.clock.now()}`,
       sessionId,
-      userId: turn.senderId,
+      userId: senderMxid,
       agentId,
-      roomId: meta.roomId,
-      threadRoot: meta.threadRoot,
-      senderMxid: turn.senderId,
+      roomId,
+      threadRoot,
+      senderMxid,
       text: turn.text,
       occurredAt: this.clock.now(),
       ttlSeconds: this.deps.config.bus.inboundTtlSeconds,
