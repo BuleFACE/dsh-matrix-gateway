@@ -48,6 +48,8 @@ COPY --from=build /app/packages/behavior/package.json packages/behavior/package.
 COPY --from=build /app/packages/behavior/dist packages/behavior/dist
 COPY --from=build /app/packages/gateway/package.json packages/gateway/package.json
 COPY --from=build /app/packages/gateway/dist packages/gateway/dist
+# 建表脚本随产物走：createPgStore 启动时读它做幂等 DDL
+COPY --from=build /app/packages/gateway/src/schema.sql packages/gateway/dist/schema.sql
 COPY --from=build /app/packages/im-bridge/package.json packages/im-bridge/package.json
 COPY --from=build /app/packages/im-bridge/dist packages/im-bridge/dist
 

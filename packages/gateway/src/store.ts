@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 
 /** 会话映射行；mapKey = agentId|roomId|threadRoot|userId。 */
@@ -41,6 +44,12 @@ export function sessionMapKey(agentId: string, roomId: string, threadRoot: strin
 
 const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
 
+/** 读 schema.sql 并把默认 schema 名换成目标值（schema 已过白名单校验，可安全替换）。 */
+export function buildSchemaSql(schema: string): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  return readFileSync(join(here, 'schema.sql'), 'utf8').replaceAll('matrix_gw', schema);
+}
+
 export function createMemoryStore(): Store {
   const processed = new Set<string>();
   const sessions = new Map<string, SessionRow>();
@@ -77,6 +86,14 @@ export function createMemoryStore(): Store {
 export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<Store> {
   if (!SCHEMA_NAME.test(schema)) throw new Error(`非法 schema 名：${schema}`);
   const pool = new pg.Pool({ connectionString: url, max: 8 });
+
+  // 建表是幂等 DDL（IF NOT EXISTS），启动即自检，避免首条消息才发现缺表。
+  try {
+    await pool.query(buildSchemaSql(schema));
+  } catch (err) {
+    await pool.end();
+    throw err;
+  }
 
   return {
     async markProcessed({ eventId, roomId, senderMxid }) {

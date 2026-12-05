@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createMemoryStore, createPgStore, sessionMapKey } from '../src/store.js';
+import { buildSchemaSql, createMemoryStore, createPgStore, sessionMapKey } from '../src/store.js';
 
 describe('幂等', () => {
   it('首次 true，重复 false', async () => {
@@ -52,5 +52,14 @@ describe('出站游标', () => {
 describe('PG 实现的安全边界', () => {
   it('非法 schema 名拒绝连接', async () => {
     await expect(createPgStore('postgres://x', 'bad;drop')).rejects.toThrow(/schema/);
+  });
+});
+
+describe('建表脚本', () => {
+  it('schema.sql 里没有残留默认 schema 名，且目标 schema 被替换', () => {
+    const sql = buildSchemaSql('tenant_a');
+    expect(sql).toContain('CREATE SCHEMA IF NOT EXISTS tenant_a');
+    expect(sql).toContain('tenant_a.processed_events');
+    expect(sql).not.toContain('matrix_gw');
   });
 });
