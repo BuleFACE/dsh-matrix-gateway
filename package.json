@@ -13,6 +13,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --passWithNoTests",
+    "e2e": "node scripts/e2e.mjs",
     "test:watch": "vitest",
     "build": "tsc -p tsconfig.json"
   },
@@ -23,3 +24,4 @@
     "vitest": "^2.1.8"
   }
 }
+
