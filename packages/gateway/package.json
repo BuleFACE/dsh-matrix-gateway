@@ -5,6 +5,7 @@
   "type": "module",
   "main": "src/index.ts",
   "dependencies": {
-    "@dsh-matrix/behavior": "*"
+    "@dsh-matrix/behavior": "*",
+    "nats": "^2.29.2"
   }
 }
