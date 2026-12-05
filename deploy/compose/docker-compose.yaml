@@ -36,17 +36,29 @@ services:
     container_name: im-bridge
     restart: unless-stopped
     command: ["node", "packages/im-bridge/src/main.ts"]
+    # 出站要直连 Synapse 发消息，所以两个网络都要挂
     networks:
+      - matrix-net
       - dsh-net
     depends_on:
       - matrix-gateway
     environment:
+      MATRIX_HS_URL: http://matrix-synapse:8008
+      MATRIX_SERVER_NAME: "192.168.66.10"
+      MATRIX_AS_TOKEN: ${MATRIX_AS_TOKEN:?missing}
+      MATRIX_HS_TOKEN: ${MATRIX_HS_TOKEN:?missing}
+      MATRIX_SENDER_LOCALPART: dsh-gateway
       NATS_URL: nats://nats:4222
       DSH_EVENT_PREFIX: dsh.org
       DSH_ORG_ID: corp
+      GW_NATS_STREAM: ORG_EVENTS
       PLATFORM_URL: http://platform-core:3100
       PLATFORM_INTERNAL_TOKEN: ${PLATFORM_INTERNAL_TOKEN:?missing}
-      BRIDGE_ACK_WAIT_MS: "600000"
+      C7_INTERNAL_TOKEN: ${C7_INTERNAL_TOKEN:?missing}
+      C7_ORG_ID: corp
+      GW_PG_URL: postgres://dsh:b9dd5b0f942911ca70ddb41afed08b6a@postgres:5432/dsh?sslmode=disable
+      GW_BRIDGE_ACK_WAIT_MS: "600000"
+      GW_BRIDGE_MAX_DELIVER: "5"
 
 networks:
   matrix-net:

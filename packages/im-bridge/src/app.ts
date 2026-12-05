@@ -1,0 +1,61 @@
+import {
+  createPgStore,
+  loadConfig,
+  MatrixSender,
+  type AgUiEvent,
+  type InboundEnvelope,
+  OutboundPipeline,
+} from '@dsh-matrix/gateway';
+import { createCryptoRng } from '@dsh-matrix/behavior';
+import { BridgeRunner } from './index.js';
+
+/**
+ * im-bridge 独立进程装配。
+ *
+ * 与 gateway 进程通过 NATS 通信：gateway 只写入站信封，本进程消费后
+ * 调平台 run、再把产出经 C7/DSL 分条回投到 Matrix。
+ */
+export async function startBridge(env: NodeJS.ProcessEnv = process.env): Promise<{ stop: () => Promise<void> }> {
+  const config = loadConfig(env);
+  const log = (msg: string, meta?: Record<string, unknown>): void =>
+    console.log(`[im-bridge] ${msg}`, meta ? JSON.stringify(meta) : '');
+
+  const store = await createPgStore(config.pg.url, config.pg.schema);
+  const sender = new MatrixSender({
+    baseUrl: config.matrix.homeserverUrl,
+    asToken: config.matrix.asToken,
+    serverName: config.matrix.serverName,
+    senderLocalpart: config.matrix.senderLocalpart,
+  });
+  const pipeline = new OutboundPipeline({ sender, rng: createCryptoRng(), log });
+
+  const runner = new BridgeRunner({
+    natsUrl: config.bus.natsUrl,
+    stream: env['GW_NATS_STREAM'] ?? 'ORG_EVENTS',
+    filterSubject: `${config.bus.eventPrefix}.${config.bus.orgId}.business.im-inbound`,
+    durableName: env['GW_BRIDGE_DURABLE'] ?? 'matrix-im-bridge',
+    platformUrl: config.platform.baseUrl,
+    platformToken: config.platform.internalToken,
+    ackWaitMs: Number(env['GW_BRIDGE_ACK_WAIT_MS'] ?? 600_000),
+    maxDeliver: Number(env['GW_BRIDGE_MAX_DELIVER'] ?? 5),
+    store,
+    onRun: async (envelope: InboundEnvelope, events: readonly Record<string, unknown>[]) => {
+      const result = await pipeline.deliver(envelope, events as AgUiEvent[]);
+      log('出站完成', { sessionId: envelope.sessionId, delivered: result.delivered, wait: result.stoppedAtWait });
+    },
+    onExpired: async (envelope: InboundEnvelope) => {
+      log('信封过期', { eventId: envelope.eventId });
+    },
+    log,
+  });
+
+  await runner.start();
+  log('已订阅', { subject: `${config.bus.eventPrefix}.${config.bus.orgId}.business.im-inbound` });
+
+  return {
+    stop: async () => {
+      await runner.stop();
+      await store.close();
+    },
+  };
+}
