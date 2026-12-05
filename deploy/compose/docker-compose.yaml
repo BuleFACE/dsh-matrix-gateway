@@ -12,6 +12,16 @@ services:
       - dsh-net
     ports:
       - "9000:9000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:9000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     environment:
       MATRIX_HS_URL: http://matrix-synapse:8008
       MATRIX_SERVER_NAME: "192.168.66.10"
@@ -36,6 +46,9 @@ services:
     container_name: im-bridge
     restart: unless-stopped
     command: ["node", "packages/im-bridge/src/main.ts"]
+    # 镜像里的 /healthz 只属于网关，桥没有 HTTP 端口
+    healthcheck:
+      disable: true
     # 出站要直连 Synapse 发消息，所以两个网络都要挂
     networks:
       - matrix-net

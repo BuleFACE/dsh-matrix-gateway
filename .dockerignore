@@ -1,0 +1,14 @@
+# 构建上下文瘦身：镜像只需要 package*.json、tsconfig、packages/*/src
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+.git
+.gitignore
+.work
+docs
+*.log
+.env
+.env.*
+PROGRESS.md
