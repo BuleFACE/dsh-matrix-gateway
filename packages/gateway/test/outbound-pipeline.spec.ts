@@ -223,4 +223,34 @@ describe('出站链路', () => {
     );
     expect(threadRoots).toEqual(['$root']);
   });
+
+  it('引擎原生事件（stream.delta / stream.done）也能投递', async () => {
+    const clock = createFakeClock(0);
+    const { target, sent } = stubTarget();
+    const pipeline = new OutboundPipeline({ sender: target, rng: createSeededRng(5), clock, sleep: async (ms) => { clock.advance(ms); } });
+
+    const result = await pipeline.deliver(envelope(), [
+      { type: 'session.opened' },
+      { type: 'stream.delta', text: '收到' },
+      { type: 'stream.delta', text: '，这是 mock' },
+      { type: 'stream.done', text: '收到，这是 mock' },
+    ] as unknown as AgUiEvent[]);
+
+    expect(sent).toEqual(['收到，这是 mock']);
+    expect(result.delivered).toBe(1);
+  });
+
+  it('引擎原生 error 事件回执告警', async () => {
+    const clock = createFakeClock(0);
+    const { target, sent } = stubTarget();
+    const pipeline = new OutboundPipeline({ sender: target, rng: createSeededRng(5), clock, sleep: async (ms) => { clock.advance(ms); } });
+
+    const result = await pipeline.deliver(envelope(), [
+      { type: 'session.opened' },
+      { type: 'error', code: 'ENGINE_UNAVAILABLE', message: '引擎进程退出' },
+    ] as unknown as AgUiEvent[]);
+
+    expect(sent[0]).toContain('引擎进程退出');
+    expect(result.error).toBe('引擎进程退出');
+  });
 });

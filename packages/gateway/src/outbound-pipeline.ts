@@ -1,6 +1,6 @@
 import { type Clock, Dispatcher, parseDsl, type Rng, type Segment, systemClock } from '@dsh-matrix/behavior';
 import type { InboundEnvelope } from './bus.js';
-import { RunAggregator, type AgUiEvent, type RunDone } from './outbound.js';
+import { RunAggregator, type AgUiEvent, type RunDone, normalizeEvent } from './outbound.js';
 
 /** 出站需要的 Matrix 能力，由 MatrixSender 或测试桩实现。 */
 export interface OutboundTarget {
@@ -91,7 +91,7 @@ export class OutboundPipeline {
     const aggregator = new RunAggregator();
     let done: RunDone | undefined;
     for (const event of events) {
-      const result = aggregator.push(event);
+      const result = aggregator.push(normalizeEvent(event as Record<string, unknown>));
       if (result.done) {
         done = result;
         break;

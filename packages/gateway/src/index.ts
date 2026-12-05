@@ -16,7 +16,7 @@ export { evaluateTrigger, buildSessionKey } from './trigger.js';
 export type { InboundEnvelope } from './bus.js';
 export { inboundSubject, buildInboundEnvelope, publishHeaders } from './bus.js';
 export type { AgUiEvent, AgUiEventType, C7ClientOptions } from './outbound.js';
-export { C7Stream, RunAggregator } from './outbound.js';
+export { C7Stream, normalizeEvent, RunAggregator } from './outbound.js';
 export type { MatrixEvent, MatrixTransaction } from './http.js';
 export { createAppServiceServer } from './http.js';
 export type { SessionRow, Store } from './store.js';

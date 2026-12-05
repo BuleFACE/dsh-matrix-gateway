@@ -54,6 +54,54 @@ export interface RunDone {
 }
 
 /**
+ * 平台 `/internal/sessions/:id/turns` 的 EngineEvent（小写驼点）→ AG-UI 事件。
+ * 两套事件名并存：C7 是 AG-UI 大写，NDJSON 是引擎原生小写。
+ */
+const ENGINE_TO_AGUI: Record<string, AgUiEventType> = {
+  'session.opened': 'RUN_STARTED',
+  'turn.started': 'STEP_STARTED',
+  'stream.delta': 'TEXT_MESSAGE_CONTENT',
+  'stream.done': 'RUN_FINISHED',
+  'tool.call': 'TOOL_CALL_START',
+  'tool.result': 'TOOL_CALL_RESULT',
+  error: 'RUN_ERROR',
+};
+
+const AGUI_TYPES = new Set<string>([
+  'RUN_STARTED',
+  'RUN_FINISHED',
+  'RUN_ERROR',
+  'STEP_STARTED',
+  'STEP_FINISHED',
+  'TEXT_MESSAGE_START',
+  'TEXT_MESSAGE_CONTENT',
+  'TEXT_MESSAGE_END',
+  'TOOL_CALL_START',
+  'TOOL_CALL_ARGS',
+  'TOOL_CALL_END',
+  'TOOL_CALL_RESULT',
+  'STATE_SNAPSHOT',
+  'STATE_DELTA',
+  'SUBAGENT_STARTED',
+  'SUBAGENT_FINISHED',
+  'SUBAGENT_ERROR',
+  'CUSTOM',
+]);
+
+/** 把引擎原生事件或 AG-UI 事件统一成 AgUiEvent；未知类型退化成 CUSTOM。 */
+export function normalizeEvent(raw: Record<string, unknown>): AgUiEvent {
+  const type = typeof raw['type'] === 'string' ? raw['type'] : '';
+  if (AGUI_TYPES.has(type)) return raw as AgUiEvent;
+  const mapped = ENGINE_TO_AGUI[type];
+  if (!mapped) return { ...raw, type: 'CUSTOM' };
+  if (mapped === 'TEXT_MESSAGE_CONTENT') {
+    const delta = typeof raw['text'] === 'string' ? raw['text'] : typeof raw['delta'] === 'string' ? raw['delta'] : '';
+    return { ...raw, type: mapped, delta };
+  }
+  return { ...raw, type: mapped };
+}
+
+/**
  * 聚合器：把 TEXT_MESSAGE_CONTENT 拼成完整文本，RUN_FINISHED / RUN_ERROR 时交出去。
  * 非文本事件（tool/step/state）最小集忽略，但必须消费掉，不能阻塞流。
  */
@@ -75,7 +123,8 @@ export class RunAggregator {
       case 'RUN_FINISHED':
         return {
           done: true,
-          text: this.text,
+          // 引擎可能在 stream.done 里带完整文本（delta 缺失时兜底）
+          text: this.text || (typeof event['text'] === 'string' ? event['text'] : ''),
           runId: this.runId || (typeof event.runId === 'string' ? event.runId : ''),
         };
       case 'RUN_ERROR':
