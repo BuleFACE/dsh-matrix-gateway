@@ -45,7 +45,7 @@ services:
     image: dsh-matrix-gateway:dev
     container_name: im-bridge
     restart: unless-stopped
-    command: ["node", "packages/im-bridge/src/main.ts"]
+    command: ["node", "packages/im-bridge/dist/main.js"]
     # 镜像里的 /healthz 只属于网关，桥没有 HTTP 端口
     healthcheck:
       disable: true
