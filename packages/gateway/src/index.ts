@@ -22,6 +22,13 @@ export { createMemoryStore, createPgStore, sessionMapKey } from './store.js';
 export { PlatformClient, SessionBusyError } from './platform.js';
 export { ensureUser, joinRoom } from './identity.js';
 export { createNatsPublisher } from './nats.js';
+export { MatrixSender, type MatrixSenderOptions, type SendMessageInput, type ReactInput } from './matrix.js';
+export {
+  OutboundPipeline,
+  type OutboundPipelineDeps,
+  type OutboundTarget,
+  type DeliverResult,
+} from './outbound-pipeline.js';
 export { GatewayApp } from './app.js';
 
 export interface Bootstrapped {

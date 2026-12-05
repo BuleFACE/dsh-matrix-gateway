@@ -1,99 +1,68 @@
-# 进度台账
+# DSH Matrix 网关 · 进度台账
 
-> 给每一个接手的人（或下一个 agent）：只读这一页就能继续，不要从头重来。
-> 每完成一项，改「当前状态」和「下一步」，再提交。
+> 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 05:55
-
-## 一句话
-
-`dsh-matrix-gateway`：DSH 智能体的 Matrix/Element 网关，AppService 接入 + NATS 事件 + C7 出站。独立开发，不占 DSH 主线。
+更新时间：2026-12-06 06:10 (CST)
 
 ## 当前状态
 
-| 批次 | 状态 | 说明 |
-|---|---|---|
-| MG-00 环境与契约 | **完成（I2 待拍板）** | C7 已开、AS 已挂、命名空间独占已验证；数值矛盾待定 |
-| MG-01 行为层 | **完成 I1–I6** | 68 个测试全绿，含 13 条验收判据；I7/I8 未做 |
-| MG-02 链路层 | **进行中** | config / trigger / 信封 / C7 聚合器已完成并有测试；未接真 NATS 与 MQ |
-| MG-03 集成 | 未开始 | |
-| MG-04 可用性 | 未开始 | |
-| MG-05 生产化 | 未开始 | |
+- 分支 `main`，最近提交：`671d033`（im-bridge 消费者）、`93356e9`（网关主体）、`255d8cb`（AS 事务入口）
+- 测试：**158 passed / 17 spec**，`npm run typecheck` 干净
+- **MG-00** 契约、仓库、CI、issue 上板全部完成（#1 数值矛盾仍待拍板）
+- **MG-01** 行为层全部完成（I1–I6 关闭；I7 定时器边界、I8 性能压测未做，当前 158 测试里已覆盖 dispose/flushAll）
+- **MG-02** 代码完成度 ~90%：
+  - `config` / `trigger` / `bus` / `store` / `platform` / `identity` / `http` / `nats` 全部实现并测过
+  - `app.ts` 入站编排：事务 → 幂等 → 判定 → 短窗合并 → 会话映射 → 发 NATS 信封
+  - `im-bridge`：`ImBridge.handle` + `BridgeRunner`（订阅、ack/nak、busy 延迟重投、过期跳过）
+  - `matrix.ts`：AS 身份代发消息 / typing / reaction（线程用 `m.relates_to.rel_type=m.thread`）
+  - `outbound-pipeline.ts`：run 事件 → 聚合 → DSL → Dispatcher 分条投递，遇 wait 停下报告
+  - **未做**：#20 渲染细节（长文本切分、markdown 降级）、#21 线程 sessionKey（当前只有 DM 桶）
+- **MG-03/04/05** 未开始
 
-### 环境已做的变更（2026-12-06 05:55，勿重复）
+## 环境已做的变更（测试机 192.168.66.10）
 
-1. `platform-core` 注入 6 个 `DSH__C7__*`，`/v1/sessions/x/agui/snapshot` 已从 404 变 **401**（fail-closed 生效）。
-2. `homeserver.yaml` 增加 `app_service_config_files: [/data/registration.yaml]`，备份在同目录 `.bak-1206`。
-3. `registration.yaml` 已装到 `/home/raticat/matrix/synapse-data/`，id `dsh-matrix-gateway`，url `http://matrix-gateway:9000`。
-4. 验证：注册 `dsh-probe` 返回 `M_EXCLUSIVE`，注册 `probe-normal` 返回 200 → 命名空间独占生效。
-5. 踩过的坑：注册模板里 `regex` 用双引号会让 YAML 报 `unknown escape character '.'`，已改单引号；改完 Synapse 才能起来。
+- `platform-core` 注入 6 个 `DSH__C7__*` 变量（备份 `docker-compose.yml.bak-1206`），`/agui/snapshot` 已从 404 → 401
+- Synapse 挂 AS：`/home/raticat/matrix/synapse-data/registration.yaml`，`homeserver.yaml` 追加 `app_service_config_files`（备份 `.bak-1206`）
+- AS 命名空间独占已验证：`dsh-probe` 注册返回 `M_EXCLUSIVE`
 
-## 下一步（按顺序）
+## 下一步（按序做，一条一轮）
 
-### 已完成（本会话）
+1. **MG-03-I2 / #22 已实现，待接线**：把 `OutboundPipeline` 接进 `BridgeRunner.onRun`，需要一个 `MatrixSender` 实例（compose 里补 `GW_AGENTS`、`MATRIX_SENDER_LOCALPART`）→ 让链路真闭环。
+2. **#20 渲染与线程回复**：长文本按 4000 字切分、线程内回复保持 threadRoot、失败重试后回执。
+3. **#21 线程 sessionKey**：`im-th-<hash>` 与 DM 分开建桶（`buildSessionKey('th', roomId+root, agentId)`）。
+4. **MG-03-I1 / #21 端到端**：compose 一键脚本 `deploy/compose/e2e.sh`，跑「发消息 → 收回复」。
+5. **MG-03-I3/4/5**：#23 等待追问、#24 恢复幂等、#25 验收脚本。
+6. **MG-04** #26–#31（错误/取消/审计/文件/对账/指标）。
+7. **MG-05** #32–#36（Dockerfile、k8s、离线包、安全、手册）。
+8. 全部关闭后：把 6 条 tracking issue 关掉，`PROGRESS.md` 标记 DONE，提示用户删定时任务。
 
-- `config.ts`：fail-closed 配置 + agents 解析 + 脱敏
-- `trigger.ts`：7 条触发规则 + sessionKey
-- `bus.ts`：信封构造 + subject + 发布头（`Publisher` 接口可注入）
-- `outbound.ts`：`RunAggregator` + `parseSseChunk` + `C7Stream`（退避重连、Last-Event-ID）
-- 全仓 114 个测试绿
+## 数值口径（未拍板）
 
-### 1. 接真 NATS（I6，先做）
-
-```powershell
-npm i nats -w @dsh-matrix/gateway
-```
-
-在 `bus.ts` 加 `createNatsPublisher(url)`：`connect()` → `jetstream()` → `js.publish(subject, data, { msgID, headers })`。
-验收：`nats stream view ORG_EVENTS` 能看到信封；同 eventId 发两次只入库一条（duplicate window）。
-
-### 2. HTTP 事务入口（I2）
-
-- `PUT /_matrix/app/v1/transactions/:txnId`，`?access_token=<hs_token>` 或 Bearer 校验
-- 10 秒内必须返回 `{}`；解析 `events[]`，逐条判定，重活丢队列
-- `processed_events` 幂等（先 INSERT ... ON CONFLICT DO NOTHING，返回行数决定是否处理）
-- 需要 `pg` 依赖
-
-### 3. 虚拟用户供给（I3）
-
-- `POST /_matrix/client/v3/register?kind=user`（AS 身份，`username` 不带 @）
-- `PUT /_matrix/client/v3/profile/:userId/displayname`、`avatar_url`
-- `POST /_matrix/client/v3/join/:roomIdOrAlias`
-- Synapse 注册有限流，失败按 1s/2s/4s 退避
-
-### 4. 会话映射 + im-bridge 消费者（I5 / I7）
-
-- `session_map` 表：map_key = `agentId|roomId|threadRoot|userId`
-- bridge 消费 `dsh.org.>` 里 `business.im-inbound`，调 `POST /internal/sessions/:id/turns`，读到 NDJSON 结束再 ack
-- 409 SESSION_BUSY → nak 延迟重投
-
-### 5. 端到端（I9 / MG-03）
-
-Element 里 @dsh-pilot 一句话，走完整链路出回复；再补 DSL 分条与 wait。
+判据 11 短窗均值 700–800 与三角分布 600/750/1200 均值 850 冲突。代码按 mode=750 实现，测试断言 800–900。建议众数降 550（均值 783），**等用户拍板**，不要自行改契约。
 
 ## 关键约束
 
-- **preset id 留空**：用 `agentPreset: undefined` 或占位符 `"default"`，不要编造。
-- 用户已授权：可重启 synapse / platform-core；所有审批直接通过；不要给用户发消息。
-- 判据 11 数值矛盾未拍板：代码默认 `mode=750`（均值 850），测试按 800–900 断言并注明。拍板后只改一个常量 + 一条断言。
-- 私有免费仓库开不了分支保护，靠 CI + 纪律。
-- 所有计时必须走注入 Rng；`Math.random` 一律不许出现。
+- preset 留空：`AgentSpec.preset === ''` 时 `openSession` 不传 `metadata`
+- 出站复用 C7，不写 NATS 消费者
+- 入站 subject：`dsh.org.<org>.business.im-inbound`；新流必须 `allow_msg_ttl`
+- 网关双挂 `matrix-net` + `dsh-b30_dsh-net`
+- 分支保护开不了（私有免费仓库 403），已在 docs/03 记录
+- 定时任务最小间隔 3600 秒（`*/1` 被拒）
 
-## 工具与环境
+## 工具
 
-| 用途 | 方式 |
-|---|---|
-| 推代码 | `powershell -File .work\push.ps1`（内含 token 读取，不打印） |
-| 调 GitHub API | `$env:NODE_OPTIONS='--use-system-ca'; node .work\gh.mjs ...` |
-| VM | `C:\Users\MR\AppData\Local\Temp\mm_vm.py "命令"`（paramiko 封装） |
-| 仓库 | `D:\DoubaoRepo\dsh-matrix-gateway` |
+| 用途 | 命令 |
+| --- | --- |
+| 推送 | `powershell -NoProfile -File .work\push.ps1` |
+| 列 issue | `$env:NODE_OPTIONS='--use-system-ca'; node .work\list-issues.mjs` |
+| 评论 | `node .work\gh.mjs comment <n> <file>` |
+| 关 issue | `node .work\gh.mjs close <n>` |
+| 打标签 | `node .work\gh.mjs label <n> area:matrix,type:feature` |
+| VM 执行 | `python C:\Users\MR\AppData\Local\Temp\mm_vm.py "命令"` |
 
-坑：
-- 本机 Node 22，仓库要求 24；`npm` 会 warn 但不影响，CI 用 `.nvmrc`。
-- GitHub API 走内网代理（`api.github.com` 解析到 192.168.66.12），Node 必须带 `--use-system-ca`，否则 self-signed 报错。
-- `git credential fill` 必须带 `username=BuleFACE`，否则取不到（缓存文件 `%TEMP%\cred_out.txt`）。
-- PowerShell 里 `git push` 用 `https://BuleFACE:$tok@...`，输出要过滤 token。
+## 踩过的坑
 
-## 剩余 issue 索引
-
-见 `docs/05-issue索引.md`。MG-01 的 #4–#11 可标完成；其余 open。
+- 注册模板 `namespaces.users[].regex` 必须用单引号，双引号会让 Synapse YAML 解析崩
+- `git push` 的 stderr 会被 `$ErrorActionPreference='Stop'` 当致命错误，push.ps1 已改 `Continue` + 判 `$LASTEXITCODE`
+- Node 调 `api.github.com` 必须 `NODE_OPTIONS=--use-system-ca`（内网自签证书）
+- `.work/lock` 残留：先确认没有 node 进程再删
