@@ -1,4 +1,5 @@
 import {
+  C7SessionMissingError,
   createMemoryStore,
   type InboundEnvelope,
   PlatformClient,
@@ -7,7 +8,7 @@ import {
   type Store,
 } from '@dsh-matrix/gateway';
 import { describe, expect, it, vi } from 'vitest';
-import { ImBridge, isExpired } from '../src/bridge.js';
+import { ImBridge, isExpired, type C7OutboundPort } from '../src/bridge.js';
 
 function envelope(overrides: Partial<InboundEnvelope> = {}): InboundEnvelope {
   const now = Date.now();
@@ -39,6 +40,21 @@ function platformStub(overrides: Partial<PlatformClient> = {}): PlatformClient {
     async deleteSession() {},
     ...overrides,
   } as unknown as PlatformClient;
+}
+
+interface C7Stub extends C7OutboundPort {
+  readonly ensureBaseline: ReturnType<typeof vi.fn>;
+  readonly catchUp: ReturnType<typeof vi.fn>;
+  readonly reset: ReturnType<typeof vi.fn>;
+}
+
+function c7Stub(overrides: Partial<C7Stub> = {}): C7Stub {
+  return {
+    ensureBaseline: vi.fn(async () => {}),
+    catchUp: vi.fn(async (_env: InboundEnvelope, _sid: string) => ({ drained: true })),
+    reset: vi.fn(),
+    ...overrides,
+  };
 }
 
 describe('isExpired', () => {
@@ -153,5 +169,132 @@ describe('ImBridge', () => {
     expect(turns).toEqual(['old-1', 'new-1']);
     expect((await store.getSession(key))?.sessionId).toBe('new-1');
     expect(onRun).toHaveBeenCalledOnce();
+  });
+});
+
+describe('ImBridge c7 出站模式', () => {
+  it('turn 成功后依次 markProcessed → ensureBaseline → catchUp，且不调 onRun', async () => {
+    const store = createMemoryStore();
+    const markProcessed = vi.spyOn(store, 'markProcessed');
+    const c7 = c7Stub();
+    const onRun = vi.fn(async (_env: InboundEnvelope, _events: readonly Record<string, unknown>[]) => {});
+    const bridge = new ImBridge({ platform: platformStub(), store, mode: 'c7', c7Outbound: c7, onRun });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+
+    expect(onRun).not.toHaveBeenCalled();
+    expect(c7.ensureBaseline).toHaveBeenCalledOnce();
+    expect(c7.catchUp).toHaveBeenCalledOnce();
+    expect(markProcessed.mock.invocationCallOrder[0]!).toBeLessThan(
+      c7.ensureBaseline.mock.invocationCallOrder[0]!,
+    );
+    expect(c7.ensureBaseline.mock.invocationCallOrder[0]!).toBeLessThan(
+      c7.catchUp.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('ndjson 模式只调 onRun，不碰 ensureBaseline / catchUp', async () => {
+    const store = createMemoryStore();
+    const c7 = c7Stub();
+    const onRun = vi.fn(async (_env: InboundEnvelope, _events: readonly Record<string, unknown>[]) => {});
+    const bridge = new ImBridge({ platform: platformStub(), store, mode: 'ndjson', c7Outbound: c7, onRun });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    expect(onRun).toHaveBeenCalledOnce();
+    expect(c7.ensureBaseline).not.toHaveBeenCalled();
+    expect(c7.catchUp).not.toHaveBeenCalled();
+  });
+
+  it('c7 会话失效（404）重开一次：更新映射、reset 旧会话后再基线 + catchUp', async () => {
+    const store = createMemoryStore();
+    const key = sessionMapKey('pilot', '!dm:hs', '$e1', '@alice:hs');
+    await store.putSession({
+      mapKey: key,
+      sessionId: 'old-1',
+      agentId: 'pilot',
+      roomId: '!dm:hs',
+      threadRoot: '$e1',
+      userId: '@alice:hs',
+    });
+
+    const opens: Array<{ resume: boolean; preset: string }> = [];
+    const platform = platformStub({
+      async openSession(opts: { resume: boolean; preset: string }) {
+        opens.push(opts);
+        return { sessionId: `new-${opens.length}`, cwd: '/w' };
+      },
+    } as Partial<PlatformClient>);
+
+    const ensureBaseline = vi.fn(async (sid: string) => {
+      if (sid === 'old-1') throw new C7SessionMissingError(sid, '会话不存在');
+    });
+    const catchUp = vi.fn(async (_env: InboundEnvelope, _sid: string) => ({ drained: true }));
+    const reset = vi.fn();
+    const bridge = new ImBridge({
+      platform,
+      store,
+      mode: 'c7',
+      c7Outbound: { ensureBaseline, catchUp, reset },
+    });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+
+    expect(opens).toHaveLength(1);
+    expect(opens[0]).toMatchObject({ resume: false, preset: '' });
+    expect(reset).toHaveBeenCalledWith('old-1');
+    expect(ensureBaseline).toHaveBeenNthCalledWith(1, 'old-1');
+    expect(ensureBaseline).toHaveBeenNthCalledWith(2, 'new-1');
+    expect(catchUp).toHaveBeenCalledOnce();
+    expect(catchUp.mock.calls[0]?.[1]).toBe('new-1');
+    expect((await store.getSession(key))?.sessionId).toBe('new-1');
+  });
+
+  it('c7 出站其它错误记 error 日志不抛，返回 ok，无第二次补齐', async () => {
+    const log = vi.fn();
+    const ensureBaseline = vi.fn(async () => {});
+    const catchUp = vi.fn(async () => {
+      throw new Error('snapshot 500');
+    });
+    const reset = vi.fn();
+    const bridge = new ImBridge({
+      platform: platformStub(),
+      store: createMemoryStore(),
+      mode: 'c7',
+      c7Outbound: { ensureBaseline, catchUp, reset },
+      log,
+    });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    expect(catchUp).toHaveBeenCalledOnce();
+    expect(reset).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(
+      'c7 出站失败，游标留待下轮补齐',
+      expect.objectContaining({ error: 'snapshot 500' }),
+    );
+  });
+
+  it('c7 模式未注入 c7Outbound 构造即抛错（fail-closed，不静默降级）', () => {
+    expect(() =>
+      new ImBridge({ platform: platformStub(), store: createMemoryStore(), mode: 'c7' }),
+    ).toThrow(/c7Outbound/);
+  });
+
+  it('c7 模式下同 eventId 重投只执行一次（收据先落，判据 9）', async () => {
+    const store = createMemoryStore();
+    const c7 = c7Stub();
+    const turn = vi.fn(async (_id: string, _text: string, onEvent?: (ev: Record<string, unknown>) => void) => {
+      onEvent?.({ type: 'text-delta', delta: '好' });
+    });
+    const bridge = new ImBridge({
+      platform: platformStub({ turn } as Partial<PlatformClient>),
+      store,
+      mode: 'c7',
+      c7Outbound: c7,
+    });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    expect(await bridge.handle(envelope())).toBe('skipped');
+    expect(turn).toHaveBeenCalledOnce();
+    expect(c7.catchUp).toHaveBeenCalledOnce();
   });
 });

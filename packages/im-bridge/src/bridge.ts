@@ -1,5 +1,12 @@
 import type { InboundEnvelope } from '@dsh-matrix/gateway';
-import { formatBytes, PlatformClient, SessionBusyError, sessionMapKey, type Store } from '@dsh-matrix/gateway';
+import {
+  C7SessionMissingError,
+  formatBytes,
+  PlatformClient,
+  SessionBusyError,
+  sessionMapKey,
+  type Store,
+} from '@dsh-matrix/gateway';
 
 export interface BridgeOptions {
   readonly natsUrl: string;
@@ -15,10 +22,27 @@ export interface BridgeOptions {
 
 export type HandleResult = 'ok' | 'expired' | 'busy' | 'skipped';
 
+/**
+ * C7 出站端口（结构类型，定义在本层，不耦合 I4 适配器实现）。
+ * 单测可注入假实现；生产由 `C7OutboundAdapter`（I4）满足该结构。
+ */
+export interface C7OutboundPort {
+  /** 首切 C7 时落基线；404 会话不存在抛 `C7SessionMissingError`。 */
+  ensureBaseline(sessionId: string): Promise<void>;
+  /** turn 之后从游标补齐 C7 事件并投递。 */
+  catchUp(envelope: InboundEnvelope, sessionId: string): Promise<unknown>;
+  /** 会话被丢弃 / 重开时清掉跨页累积状态。 */
+  reset(sessionId: string): void;
+}
+
 export interface ImBridgeDeps {
   readonly platform: PlatformClient;
   readonly store: Store;
   readonly now?: () => number;
+  /** 出站模式：`ndjson`（默认，回滚路径）走 `onRun`；`c7` 走 catchUp 出站，丢弃 NDJSON 事件。 */
+  readonly mode?: 'ndjson' | 'c7';
+  /** c7 模式必填；ndjson 模式可缺省。 */
+  readonly c7Outbound?: C7OutboundPort;
   /** 一轮执行产生的事件，交给网关出站渲染。 */
   readonly onRun?: (envelope: InboundEnvelope, events: readonly Record<string, unknown>[]) => Promise<void>;
   /** 用户新消息到达时撤掉上一轮挂起的追问段。 */
@@ -42,6 +66,10 @@ export class ImBridge {
 
   constructor(deps: ImBridgeDeps) {
     this.deps = deps;
+    // fail-closed：c7 模式未注入出站适配器时直接抛错，不静默降级成 ndjson。
+    if (deps.mode === 'c7' && !deps.c7Outbound) {
+      throw new Error('c7 模式必须注入 c7Outbound');
+    }
   }
 
   async handle(envelope: InboundEnvelope): Promise<HandleResult> {
@@ -130,8 +158,63 @@ export class ImBridge {
       this.deps.log?.('写 run 收据失败，重投可能重复执行', { eventId: envelope.eventId, error: (err as Error).message });
     }
 
+    if (this.deps.mode === 'c7') {
+      try {
+        await this.dispatchC7(envelope, sessionId, { mapKey, agentId, roomId, threadRoot });
+      } catch (err) {
+        this.deps.log?.('c7 出站失败，游标留待下轮补齐', {
+          sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return 'ok';
+    }
+
     await this.deps.onRun?.(envelope, events);
     return 'ok';
+  }
+
+  /**
+   * c7 出站：基线 → catchUp。会话在平台侧不存在（404）时按既有路子重开一次会话，
+   * 清掉旧会话累积状态后再跑一轮；第二轮仍失败则把错误交回上层记日志，不抛。
+   */
+  private async dispatchC7(
+    envelope: InboundEnvelope,
+    sessionId: string,
+    ctx: { mapKey: string; agentId: string; roomId: string; threadRoot: string },
+  ): Promise<void> {
+    const c7 = this.deps.c7Outbound;
+    if (!c7) throw new Error('c7 模式必须注入 c7Outbound');
+
+    let sid = sessionId;
+    try {
+      await c7.ensureBaseline(sid);
+      await c7.catchUp(envelope, sid);
+      return;
+    } catch (err) {
+      if (!(err instanceof C7SessionMissingError)) throw err;
+      this.deps.log?.('c7 会话在平台侧不存在，重开重试一次', {
+        sessionId: sid,
+        error: err.message,
+      });
+      const reopened = await this.deps.platform.openSession({
+        userId: envelope.userId,
+        resume: false,
+        preset: '',
+      });
+      sid = reopened.sessionId;
+      await this.deps.store.putSession({
+        mapKey: ctx.mapKey,
+        sessionId: sid,
+        agentId: ctx.agentId,
+        roomId: ctx.roomId,
+        threadRoot: ctx.threadRoot,
+        userId: envelope.userId,
+      });
+      c7.reset(sessionId);
+      await c7.ensureBaseline(sid);
+      await c7.catchUp(envelope, sid);
+    }
   }
 }
 
