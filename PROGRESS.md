@@ -107,6 +107,8 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 - **组织**：批负责人只拆单/派单/评审/合并/验收；I1～I8 一人一 issue，文件所有权见批次文档。
 - **批次文档**：`docs/07-C7出站切换批次.md`（issue 表、DAG、门禁、验收）。
 - **收口条件**：`typecheck` + `test` 绿；测试机 c7 模式 e2e 有回复；`outbound_cursor` 前进；重启后不重复；`OUTBOUND_MODE=ndjson` 可回滚。
+- **拆单核对（2026-12-07，批负责人）**：原表 I3/I4 与仓库已有 `RunAggregator`/`OutboundReconciler` 重复，I5/I6 文件所有权错位，I6 漏 compose 清单。已改单，见 `docs/07` §4.1；派单以 §4.1 为准。核对结论：`reconcile.ts`(delta+catchUp+游标+deliveryKey)、`outbound-pipeline.ts`(稳定 txnId)、`store.ts`(outbound_cursor) 全部现成，I2/I3/I4 只补缺口，不重写。
+- **派单波次**：W1 = I1/I2/I3 并行；W2 = I4；W3 = I5；W4 = I6；W5 = I7（真机）；W6 = I8。每个 issue 一分支 `issue/mg-06-Ix` → PR 指 `batch/mg-06`。
 
 
 
