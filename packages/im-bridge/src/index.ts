@@ -1,8 +1,8 @@
 import { PlatformClient, type Store } from '@dsh-matrix/gateway';
 import { connect, consumerOpts, type JetStreamSubscription, type NatsConnection } from 'nats';
-import { ImBridge, type ImBridgeDeps } from './bridge.js';
+import { ImBridge, type C7OutboundPort, type ImBridgeDeps } from './bridge.js';
 
-export { ImBridge, isExpired, type HandleResult, type ImBridgeDeps } from './bridge.js';
+export { ImBridge, isExpired, type HandleResult, type C7OutboundPort, type ImBridgeDeps } from './bridge.js';
 
 export interface BridgeOptions {
   readonly natsUrl: string;
@@ -18,6 +18,10 @@ export interface BridgeOptions {
 
 export interface BridgeRunnerOptions extends BridgeOptions {
   readonly store: Store;
+  /** 出站模式：默认 `ndjson`；`c7` 走 catchUp 出站。 */
+  readonly mode?: 'ndjson' | 'c7';
+  /** c7 模式必填，透传给 ImBridge。 */
+  readonly c7Outbound?: C7OutboundPort;
   readonly onRun?: (envelope: import('@dsh-matrix/gateway').InboundEnvelope, events: readonly Record<string, unknown>[]) => Promise<void>;
   readonly onExpired?: (envelope: import('@dsh-matrix/gateway').InboundEnvelope) => Promise<void>;
   readonly cancelPending?: (sessionId: string) => void;
@@ -40,6 +44,8 @@ export class BridgeRunner {
         internalToken: options.platformToken,
       }),
       store: options.store,
+      ...(options.mode ? { mode: options.mode } : {}),
+      ...(options.c7Outbound ? { c7Outbound: options.c7Outbound } : {}),
       ...(options.onRun ? { onRun: options.onRun } : {}),
       ...(options.onExpired ? { onExpired: options.onExpired } : {}),
       ...(options.cancelPending ? { cancelPending: options.cancelPending } : {}),
