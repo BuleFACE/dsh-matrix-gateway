@@ -2,14 +2,14 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 09:12 (CST)
+更新时间：2026-12-06 10:35 (CST)
 
 ## 当前状态
 
-- 分支 `main`，最近提交：`e57db03`（#29 文件收发）、`24c6c23`（#24 恢复与幂等）、`095550b`（一键 e2e）
-- 测试：**201 passed / 20 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**14 条**（6 tracking + 8 子 issue：`#1 #10 #11 #30 #33 #34 #35 #36`）
-- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I4（含 #29）、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
+- 分支 `main`，最近提交：`def215a`（#30 C7 游标续传）、`6d114a0`（#29 台账）、`e57db03`（#29 文件收发）
+- 测试：**213 passed / 21 spec**，`npm run typecheck` 干净
+- GitHub 未关 issue：**13 条**（6 tracking + 7 子 issue：`#1 #10 #11 #33 #34 #35 #36`）
+- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I5（含 #24 #29 #30）、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
 
 ### 链路现状（真机跑通 ✅）
 
@@ -23,6 +23,8 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - `scripts/e2e.sh`：一键（容器检查 → 健康 → `scripts/e2e.mjs`），2026-12-06 真机跑通，7s 收到回复
 - `scripts/recover-test.sh <roomId> <userId>`：真机验证重投幂等 / 重启 / 撤回（直接 PUT 网关 AS 事务入口，重复同一事务）
 - `scripts/file-test.sh <roomId> <userId>`：真机验证文件入站（m.file 事务）+ 出站三分支（附件/链接/降级，容器内跑 `filecheck.mjs`）
+- `scripts/reconcile-test.sh`：真机验证 C7 游标续传（三次进程：首次 5 事件 → 重启 0 新 → 新 turn 只补 5）
+- 对账语义：`outbound_cursor` 只前进（handler 成功才提交）；每页带稳定 `deliveryKey = c7:<sessionId>:<cursor>`，`OutboundPipeline` 据此派生 Matrix `txnId`，重放同页 Synapse 去重；`resyncRequired` 走 `onResync` 显式标记
 - 幂等三层：网关 `processed_events`（Matrix event_id）→ im-bridge `run:<eventId>` 收据（NATS 重投只执行一次，成功才落）→ 出站 `txnId` ULID
 - `deploy/docker/Dockerfile`：多阶段（deps/build/runtime），镜像 **233MB**，运行镜像只带 dist + prod 依赖，`USER node`
 - 测试机部署：compose project `dsh-mg`，文件 `/home/raticat/dsh-mg/deploy/compose/docker-compose.yaml`，`.env` 在**同目录**（含 4 个 token + MATRIX_SERVER_NAME/MATRIX_HS_URL；源码重解包后必须重传）
@@ -30,6 +32,8 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 ## 环境已做的变更（测试机 192.168.66.10）
 
 - `platform-core` 注入 6 个 `DSH__C7__*`（备份 `docker-compose.yml.bak-1206`），`/agui/snapshot` 已从 404 → 401
+- **2026-12-06 10:30 复核**：平台 compose 在 10:05 被改回 `dsh-bridge` 且 C7 六项全丢（C7_DISABLED）。已在 `dsh-b30/deploy/compose` 重新补上六项（备份 `docker-compose.yml.bak-mg-c7`），`C7_INTERNAL_TOKEN` 从网关容器同步进 `.env`，重启 platform-core 后 C7 恢复（快照 404 变 SESSION_NOT_FOUND，属正常）
+- 平台引擎适配器现在是 `dsh-bridge` 且无 `DEEPSEEK_*` 凭据：能跑通链路但 turn 报 `Invalid URL`，e2e 收到的是错误回执（属环境，不是网关回归）。要恢复成功回复需切回 mock（备份 `docker-compose.yml.bak-mg-mock`）
 - `platform-core` **引擎适配器临时切 `mock`**（`DSH__ENGINE__ADAPTER: "mock"`，备份 `docker-compose.yml.bak-mg-mock`）：原 `dsh-bridge` 缺模型端点，turn 报 `INITIALIZE_FAILED: Invalid URL`。接真实引擎时切回
 - Synapse 挂 AS：`/home/raticat/matrix/synapse-data/registration.yaml`；`homeserver.yaml` 追加 `app_service_config_files`（备份 `.bak-1206`）
 - **AS token 实际值（2026-12-06 校验）**：as_token=`19c272a5ec174f59ca58647e246de4fbbba290da1ec067e7505bc87992521191`，hs_token=`771dbb98d872217d73867278ec63270a2cca9f2534ad36e38f8a92a4eb8b6d1f`（早期笔记里的 0cafbf/38165 已失效）
@@ -38,14 +42,12 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 
 ## 下一步（按序做，一条一轮）
 
-1. **#30 MG-04-I5**：断线对账（`outbound_cursor` 已建表，接到 C7Stream 的 Last-Event-ID）
-2. **MG-05**：
-   - #33 k8s 清单（ARM64、双网络策略）
-   - #34 离线包与 7z 分卷
-   - #35 安全评审
-   - #36 运维手册
-3. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush
-4. **收口**：docs/05 issue 索引状态列同步 → 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
+1. **#33 MG-05-I2**：k8s 清单（ARM64、双网络策略）
+2. **#34 MG-05-I3**：离线包与 7z 分卷
+3. **#35 MG-05-I4**：安全评审（token / ACL / 注入面）
+4. **#36 MG-05-I5**：运维手册
+5. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush
+6. **收口**：docs/05 issue 索引（无状态列，只核对链接）→ 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
 
 ## 数值口径（未拍板）
 
@@ -75,6 +77,7 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 | 一键验收 | VM 上 `cd ~/dsh-mg && bash scripts/e2e.sh` |
 | 恢复/撤回验证 | VM 上 `bash scripts/recover-test.sh <roomId> <userId>`（需先有一次 e2e 产出房间） |
 | 文件收发验证 | VM 上 `bash scripts/file-test.sh <roomId> <userId>`（入站 m.file + 出站三分支） |
+| C7 对账验证 | VM 上 `bash scripts/reconcile-test.sh`（自建会话跑两轮，三次进程验证续传） |
 
 ## 踩过的坑
 
@@ -94,3 +97,5 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - 网关重启会丢内存短窗（kill -9 场景）：已进 `processed_events` 的消息 Synapse 不会重推，属于已知窗口；优雅停机走 `app.close()` 会 flushAll
 - 出站文件：平台还没有 deliverable 事件（mock 引擎不产出），`FileDeliverer` 已就绪待接线；10MB 阈值是契约固定值
 - 改完网关代码必须重新 `docker build`，`docker compose up -d` 不会自动重建镜像；验证前先 `docker exec matrix-gateway grep -c <新符号> dist/...` 确认镜像版本
+- C7 投影只活在 platform-core 进程内存：平台重启后旧会话要重新 open 才有投影；NATS 之后的新事件照常进
+- 真机脚本里的 C7 检查要用容器内 env（`C7_INTERNAL_TOKEN`），宿主机 curl 拿不到
