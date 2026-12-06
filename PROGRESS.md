@@ -2,14 +2,14 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 12:05 (CST)
+更新时间：2026-12-06 12:35 (CST)
 
 ## 当前状态
 
-- 分支 `main`，最近提交：`6df33e1`（#33 k8s 清单）、`def215a`（#30 C7 游标续传）、`6d114a0`（#29 台账）
+- 分支 `main`，最近提交：`5af4d50`（#34 离线包）、`6df33e1`（#33 k8s 清单）、`def215a`（#30 C7 游标续传）
 - 测试：**213 passed / 21 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**12 条**（6 tracking + 6 子 issue：`#1 #10 #11 #34 #35 #36`）
-- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I5、MG-05 I1–I2（含 #32 #33）、#20 #21 #22 #23 #25 #26 #27 #28 #31
+- GitHub 未关 issue：**11 条**（6 tracking + 5 子 issue：`#1 #10 #11 #35 #36`）
+- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I5、MG-05 I1–I3（含 #32 #33 #34）、#20 #21 #22 #23 #25 #26 #27 #28 #31
 
 ### 链路现状（真机跑通 ✅）
 
@@ -25,6 +25,7 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - `scripts/file-test.sh <roomId> <userId>`：真机验证文件入站（m.file 事务）+ 出站三分支（附件/链接/降级，容器内跑 `filecheck.mjs`）
 - `scripts/reconcile-test.sh`：真机验证 C7 游标续传（三次进程：首次 5 事件 → 重启 0 新 → 新 turn 只补 5）
 - `deploy/k8s/`：ARM64 k3s 清单（base）+ 测试机叠加层；`node deploy/k8s/validate.mjs` 192 项自检；真机 k3s 已部署验证（Pod Ready、NodePort healthz 200）
+- `deploy/offline/`：离线包（7z 分卷 + SHA256 + install/verify/uninstall）；`node deploy/offline/validate.mjs` 101 项自检；测试机整链演练通过（分卷校验、解包、导入、安装、healthz 200、幂等重装、卸载）
 - 对账语义：`outbound_cursor` 只前进（handler 成功才提交）；每页带稳定 `deliveryKey = c7:<sessionId>:<cursor>`，`OutboundPipeline` 据此派生 Matrix `txnId`，重放同页 Synapse 去重；`resyncRequired` 走 `onResync` 显式标记
 - 幂等三层：网关 `processed_events`（Matrix event_id）→ im-bridge `run:<eventId>` 收据（NATS 重投只执行一次，成功才落）→ 出站 `txnId` ULID
 - `deploy/docker/Dockerfile`：多阶段（deps/build/runtime），镜像 **233MB**，运行镜像只带 dist + prod 依赖，`USER node`
@@ -44,11 +45,10 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 
 ## 下一步（按序做，一条一轮）
 
-1. **#34 MG-05-I3**：离线包与 7z 分卷
-2. **#35 MG-05-I4**：安全评审（token / ACL / 注入面）
-3. **#36 MG-05-I5**：运维手册
-4. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush
-5. **收口**：docs/05 issue 索引（无状态列，只核对链接）→ 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
+1. **#35 MG-05-I4**：安全评审（token / ACL / 注入面）
+2. **#36 MG-05-I5**：运维手册
+3. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush
+4. **收口**：docs/05 issue 索引（无状态列，只核对链接）→ 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
 
 ## 数值口径（未拍板）
 
@@ -82,6 +82,9 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 | k8s 清单自检 | `node deploy/k8s/validate.mjs`（192 项，纯 Node 无依赖） |
 | k8s 渲染 | `kubectl kustomize deploy/k8s/base`（或在 VM 上 `kubectl kustomize deploy/k8s/overlays/test-k3s`） |
 | k8s 真机验证 | VM 上 `kubectl apply -k deploy/k8s/overlays/test-k3s`，NodePort `30900/healthz`；完事 `kubectl delete -k` 同一路径 |
+| 离线包自检 | `node deploy/offline/validate.mjs`（101 项） |
+| 离线包构建 | 构建机 `bash deploy/offline/build-offline.sh --version <ver> --image <ref> --arch arm64 --volume 512m` |
+| 离线包安装 | 目标机 `bash scripts/install.sh --config config.env --secrets secrets.env`（在解包目录里） |
 
 ## 踩过的坑
 
@@ -107,3 +110,7 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - 命名空间开了 `restricted` 后，`kubectl run` 默认参数会被准入拒绝（这是预期，验证时别当成故障）
 - C7 投影只活在 platform-core 进程内存：平台重启后旧会话要重新 open 才有投影；NATS 之后的新事件照常进
 - 真机脚本里的 C7 检查要用容器内 env（`C7_INTERNAL_TOKEN`），宿主机 curl 拿不到
+- **7z 不保留 Unix 可执行位**：离线包里的脚本一律 `bash scripts/xxx.sh` 调，别 `./scripts/xxx.sh`
+- **`kubectl apply -k` 会用 base 的默认 ConfigMap 覆盖现场配置**：离线 overlay 用 `$patch: delete` 删掉 base 的 `dsh-mg-config`，由 install.sh 用 `config.env` 生成
+- **`deploy/matrix/registration.yaml` 带真 token 且已入仓**（测试环境 as/hs token）：安全债，留给 #35 处理（移出仓库 + gitignore + 轮换）
+- 离线包真机演练时依赖都在宿主机 docker：临时加 egress 全放行策略才能跑通；生产清单仍按 namespaceSelector
