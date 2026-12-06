@@ -120,16 +120,10 @@ export class ImBridge {
 
     // c7 基线必须早于 turn：turn 之后 AG-UI 投影已含本轮事件，
     // 此时读快照会把基线游标抬到本轮末尾，catchUp 反而跳过本轮回复。
+    // 基线非 404 错误原样上抛：此刻 turn 未执行、收据未落，pump() nak 重投是安全的；
+    // 404（C7SessionMissingError）在 prepareC7Baseline 内重开一次会话后再落基线。
     if (this.deps.mode === 'c7') {
-      try {
-        sessionId = await this.prepareC7Baseline(envelope, sessionId, ctx);
-      } catch (err) {
-        this.deps.log?.('c7 出站失败，游标留待下轮补齐', {
-          sessionId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return 'ok';
-      }
+      sessionId = await this.prepareC7Baseline(envelope, sessionId, ctx);
     }
 
     this.deps.cancelPending?.(sessionId);

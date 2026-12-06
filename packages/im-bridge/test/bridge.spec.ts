@@ -299,6 +299,30 @@ describe('ImBridge c7 出站模式', () => {
     );
   });
 
+  it('c7 基线（turn 前）抛普通错误原样上抛，turn / 收据 / catchUp 均不执行', async () => {
+    const store = createMemoryStore();
+    const turn = vi.fn(async (_id: string, _text: string, onEvent?: (ev: Record<string, unknown>) => void) => {
+      onEvent?.({ type: 'text-delta', delta: '好' });
+    });
+    const markProcessed = vi.spyOn(store, 'markProcessed');
+    const ensureBaseline = vi.fn(async () => {
+      throw new Error('snapshot 500');
+    });
+    const catchUp = vi.fn(async () => ({ drained: true }));
+    const reset = vi.fn();
+    const bridge = new ImBridge({
+      platform: platformStub({ turn } as Partial<PlatformClient>),
+      store,
+      mode: 'c7',
+      c7Outbound: { ensureBaseline, catchUp, reset },
+    });
+
+    await expect(bridge.handle(envelope())).rejects.toThrow('snapshot 500');
+    expect(turn).not.toHaveBeenCalled();
+    expect(markProcessed).not.toHaveBeenCalled();
+    expect(catchUp).not.toHaveBeenCalled();
+  });
+
   it('c7 出站其它错误记 error 日志不抛，返回 ok，无第二次补齐', async () => {
     const log = vi.fn();
     const ensureBaseline = vi.fn(async () => {});
