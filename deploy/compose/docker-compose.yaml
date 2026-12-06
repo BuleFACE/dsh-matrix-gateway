@@ -36,6 +36,8 @@ services:
       PLATFORM_INTERNAL_TOKEN: ${PLATFORM_INTERNAL_TOKEN:?missing}
       C7_INTERNAL_TOKEN: ${C7_INTERNAL_TOKEN:?missing}
       C7_ORG_ID: corp
+      # 出站模式：c7 切 C7 catch-up 投递；ndjson 为回滚路径（缺省即 ndjson）
+      OUTBOUND_MODE: ${OUTBOUND_MODE:-ndjson}
       GW_PG_URL: ${GW_PG_URL:?missing}
 
   im-bridge:
@@ -69,6 +71,8 @@ services:
       PLATFORM_INTERNAL_TOKEN: ${PLATFORM_INTERNAL_TOKEN:?missing}
       C7_INTERNAL_TOKEN: ${C7_INTERNAL_TOKEN:?missing}
       C7_ORG_ID: corp
+      # 出站模式：c7 切 C7 catch-up 投递；ndjson 为回滚路径（缺省即 ndjson）
+      OUTBOUND_MODE: ${OUTBOUND_MODE:-ndjson}
       GW_PG_URL: ${GW_PG_URL:?missing}
       GW_BRIDGE_ACK_WAIT_MS: "600000"
       GW_BRIDGE_MAX_DELIVER: "5"
