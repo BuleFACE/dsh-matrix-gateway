@@ -240,7 +240,11 @@ export class GatewayApp {
       roomId,
       senderMxid,
       action: 'turn.published',
-      detail: { textLength: turn.text.length, messageCount: turn.messageIds.length },
+      detail: {
+        textLength: envelope.text.length,
+        messageCount: turn.messageIds.length,
+        attachmentCount: turn.attachments.length,
+      },
     });
     this.deps.metrics?.inc('gateway_turns_published_total');
   }
