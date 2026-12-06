@@ -81,8 +81,13 @@ describe('agents', () => {
   });
 
   it('id 重复报错', () => {
-    const agents = [{ id: 'x', localpart: 'x' }, { id: 'x', localpart: 'y' }];
+    const agents = [{ id: 'x', localpart: 'dsh-x' }, { id: 'x', localpart: 'dsh-y' }];
     expect(() => loadConfig({ ...base, GW_AGENTS: JSON.stringify(agents) })).toThrow(/重复/);
+  });
+
+  it('localpart 必须落在 @dsh-* 命名空间', () => {
+    const agents = [{ id: 'alice', localpart: 'alice' }];
+    expect(() => loadConfig({ ...base, GW_AGENTS: JSON.stringify(agents) })).toThrow(/localpart/);
   });
 });
 

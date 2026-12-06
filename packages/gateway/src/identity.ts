@@ -3,6 +3,8 @@
  *
  * Synapse 对 register 有限流，失败按 1s/2s/4s 退避；M_USER_IN_USE 视为成功。
  */
+import { assertAsLocalpart, resolveSenderMxid } from './mxid.js';
+
 export interface IdentityOptions {
   readonly homeserverUrl: string;
   readonly asToken: string;
@@ -32,6 +34,7 @@ function platformUserIdOf(localpart: string): string {
 }
 
 export async function ensureUser(options: IdentityOptions, input: EnsureUserInput): Promise<EnsuredUser> {
+  assertAsLocalpart(input.localpart);
   const doFetch = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const base = options.homeserverUrl.replace(/\/$/, '');
@@ -79,10 +82,12 @@ export async function ensureUser(options: IdentityOptions, input: EnsureUserInpu
 
 /** 把虚拟用户拉进房间；已经在房里不算失败。 */
 export async function joinRoom(options: IdentityOptions, mxid: string, roomIdOrAlias: string): Promise<void> {
+  if (!mxid) throw new Error('joinRoom 需要 mxid');
+  const target = resolveSenderMxid(mxid, options.serverName, mxid);
   const doFetch = options.fetch ?? fetch;
   const base = options.homeserverUrl.replace(/\/$/, '');
   const res = await doFetch(
-    `${base}/_matrix/client/v3/join/${encodeURIComponent(roomIdOrAlias)}?user_id=${encodeURIComponent(mxid)}`,
+    `${base}/_matrix/client/v3/join/${encodeURIComponent(roomIdOrAlias)}?user_id=${encodeURIComponent(target)}`,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${options.asToken}`, 'Content-Type': 'application/json' },

@@ -187,6 +187,42 @@ describe('createMatrixMediaTransport', () => {
     expect((calls[0]?.init?.headers as Record<string, string>)['Authorization']).toBe('Bearer tok');
   });
 
+  it('外部 HTTP 链接默认拒绝，且不会把 AS token 发出去', async () => {
+    const calls: string[] = [];
+    const fakeFetch = (async (input: string | URL | Request) => {
+      calls.push(String(input));
+      return new Response('x', { status: 200 });
+    }) as unknown as typeof fetch;
+    const t = createMatrixMediaTransport({
+      baseUrl: 'http://hs',
+      asToken: 'tok',
+      serverName: 'hs',
+      senderLocalpart: 'dsh-pilot',
+      fetch: fakeFetch,
+    });
+    await expect(t.download('https://evil.example/steal', 10)).rejects.toThrow(/白名单/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('白名单外链：不带 Authorization，只按普通 GET 下载', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), ...(init ? { init } : {}) });
+      return new Response('ok', { status: 200, headers: { 'content-length': '2' } });
+    }) as unknown as typeof fetch;
+    const t = createMatrixMediaTransport({
+      baseUrl: 'http://hs',
+      asToken: 'tok',
+      serverName: 'hs',
+      senderLocalpart: 'dsh-pilot',
+      fetch: fakeFetch,
+      externalHostAllowlist: ['files.internal:8080'],
+    });
+    await t.download('http://files.internal:8080/a.pdf', 10);
+    expect(calls[0]?.url).toBe('http://files.internal:8080/a.pdf');
+    expect((calls[0]?.init?.headers as Record<string, string>)['Authorization']).toBeUndefined();
+  });
+
   it('content-length 超限直接拒绝，不读 body', async () => {
     const fakeFetch = (async () =>
       new Response('x', { status: 200, headers: { 'content-length': '20' } })) as unknown as typeof fetch;
@@ -194,10 +230,10 @@ describe('createMatrixMediaTransport', () => {
       baseUrl: 'http://hs',
       asToken: 'tok',
       serverName: 'hs',
-      senderLocalpart: 'p',
+      senderLocalpart: 'dsh-p',
       fetch: fakeFetch,
     });
-    await expect(t.download('https://x/y', 10)).rejects.toBeInstanceOf(FileTooLargeError);
+    await expect(t.download('mxc://hs/x', 10)).rejects.toBeInstanceOf(FileTooLargeError);
   });
 
   it('流式读取累计超限也会中断', async () => {
@@ -214,10 +250,10 @@ describe('createMatrixMediaTransport', () => {
       baseUrl: 'http://hs',
       asToken: 'tok',
       serverName: 'hs',
-      senderLocalpart: 'p',
+      senderLocalpart: 'dsh-p',
       fetch: fakeFetch,
     });
-    await expect(t.download('https://x/y', 10)).rejects.toBeInstanceOf(FileTooLargeError);
+    await expect(t.download('mxc://hs/x', 10)).rejects.toBeInstanceOf(FileTooLargeError);
   });
 
   it('上传带 filename 与 user_id，返回 content_uri', async () => {

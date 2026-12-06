@@ -7,6 +7,7 @@ import { createAppServiceServer } from './http.js';
 import { Metrics } from './metrics.js';
 import { createNatsPublisher } from './nats.js';
 import { PlatformClient } from './platform.js';
+import { createMatrixRoomDirectory } from './room.js';
 import { createPgStore } from './store.js';
 
 export type { GatewayConfig, AgentSpec } from './config.js';
@@ -22,10 +23,12 @@ export { createAppServiceServer } from './http.js';
 export type { SessionRow, Store } from './store.js';
 export { createMemoryStore, createPgStore, sessionMapKey } from './store.js';
 export { PlatformClient, SessionBusyError } from './platform.js';
+export { createMatrixRoomDirectory, type RoomDirectory, type RoomFacts } from './room.js';
 export { ensureUser, joinRoom } from './identity.js';
 export { createNatsPublisher } from './nats.js';
 export { Metrics, type LabelValues } from './metrics.js';
 export { MatrixSender, type MatrixSenderOptions, type SendMessageInput, type ReactInput } from './matrix.js';
+export { AS_LOCALPART, assertAsLocalpart, resolveSenderMxid } from './mxid.js';
 export {
   OutboundPipeline,
   splitLongSegments,
@@ -84,12 +87,18 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     internalToken: config.platform.internalToken,
   });
   const metrics = new Metrics();
+  const roomDirectory = createMatrixRoomDirectory({
+    baseUrl: config.matrix.homeserverUrl,
+    asToken: config.matrix.asToken,
+    log: (msg, meta) => console.log(`[gateway] ${msg}`, meta ? JSON.stringify(meta) : ''),
+  });
 
   const app = new GatewayApp({
     config,
     store,
     publisher,
     platform,
+    roomDirectory,
     rng: createCryptoRng(),
     log: (msg, meta) => console.log(`[gateway] ${msg}`, meta ? JSON.stringify(meta) : ''),
     metrics,

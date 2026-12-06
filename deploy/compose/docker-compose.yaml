@@ -23,8 +23,8 @@ services:
       retries: 3
       start_period: 20s
     environment:
-      MATRIX_HS_URL: http://matrix-synapse:8008
-      MATRIX_SERVER_NAME: "192.168.66.10"
+      MATRIX_HS_URL: ${MATRIX_HS_URL:?missing}
+      MATRIX_SERVER_NAME: ${MATRIX_SERVER_NAME:?missing}
       MATRIX_AS_TOKEN: ${MATRIX_AS_TOKEN:?missing}
       MATRIX_HS_TOKEN: ${MATRIX_HS_TOKEN:?missing}
       GATEWAY_PORT: "9000"
@@ -36,7 +36,7 @@ services:
       PLATFORM_INTERNAL_TOKEN: ${PLATFORM_INTERNAL_TOKEN:?missing}
       C7_INTERNAL_TOKEN: ${C7_INTERNAL_TOKEN:?missing}
       C7_ORG_ID: corp
-      GW_PG_URL: postgres://dsh:b9dd5b0f942911ca70ddb41afed08b6a@postgres:5432/dsh?sslmode=disable
+      GW_PG_URL: ${GW_PG_URL:?missing}
 
   im-bridge:
     build:
@@ -56,8 +56,8 @@ services:
     depends_on:
       - matrix-gateway
     environment:
-      MATRIX_HS_URL: http://matrix-synapse:8008
-      MATRIX_SERVER_NAME: "192.168.66.10"
+      MATRIX_HS_URL: ${MATRIX_HS_URL:?missing}
+      MATRIX_SERVER_NAME: ${MATRIX_SERVER_NAME:?missing}
       MATRIX_AS_TOKEN: ${MATRIX_AS_TOKEN:?missing}
       MATRIX_HS_TOKEN: ${MATRIX_HS_TOKEN:?missing}
       MATRIX_SENDER_LOCALPART: dsh-gateway
@@ -69,7 +69,7 @@ services:
       PLATFORM_INTERNAL_TOKEN: ${PLATFORM_INTERNAL_TOKEN:?missing}
       C7_INTERNAL_TOKEN: ${C7_INTERNAL_TOKEN:?missing}
       C7_ORG_ID: corp
-      GW_PG_URL: postgres://dsh:b9dd5b0f942911ca70ddb41afed08b6a@postgres:5432/dsh?sslmode=disable
+      GW_PG_URL: ${GW_PG_URL:?missing}
       GW_BRIDGE_ACK_WAIT_MS: "600000"
       GW_BRIDGE_MAX_DELIVER: "5"
 

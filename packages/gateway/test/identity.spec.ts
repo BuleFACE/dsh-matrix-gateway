@@ -62,7 +62,13 @@ describe('ensureUser', () => {
 
   it('其它错误抛出', async () => {
     const { f } = mockFetch({ '/register': () => new Response('bad', { status: 400 }) });
-    await expect(ensureUser({ ...opts, fetch: f }, { localpart: 'x', displayName: 'X' })).rejects.toThrow(/register/);
+    await expect(ensureUser({ ...opts, fetch: f }, { localpart: 'dsh-x', displayName: 'X' })).rejects.toThrow(/register/);
+  });
+
+  it('非 @dsh-* 的 localpart 在发请求前就拒绝', async () => {
+    const { f, calls } = mockFetch({});
+    await expect(ensureUser({ ...opts, fetch: f }, { localpart: 'alice', displayName: 'A' })).rejects.toThrow(/localpart/);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -75,6 +81,12 @@ describe('joinRoom', () => {
 
   it('M_FORBIDDEN 只告警不抛', async () => {
     const { f } = mockFetch({ '/join/': () => new Response('{"errcode":"M_FORBIDDEN"}', { status: 403 }) });
-    await expect(joinRoom({ ...opts, fetch: f }, '@dsh-pilot:x', '!r:x')).resolves.toBeUndefined();
+    await expect(joinRoom({ ...opts, fetch: f }, '@dsh-pilot:192.168.66.10', '!r:x')).resolves.toBeUndefined();
+  });
+
+  it('拒绝跨 homeserver 的 mxid', async () => {
+    const { f, calls } = mockFetch({});
+    await expect(joinRoom({ ...opts, fetch: f }, '@dsh-pilot:evil.example', '!r:x')).rejects.toThrow(/homeserver/);
+    expect(calls).toHaveLength(0);
   });
 });

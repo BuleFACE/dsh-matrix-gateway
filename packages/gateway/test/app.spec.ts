@@ -5,6 +5,7 @@ import type { InboundEnvelope, Publisher } from '../src/bus.js';
 import { loadConfig } from '../src/config.js';
 import type { MatrixEvent } from '../src/http.js';
 import type { PlatformClient } from '../src/platform.js';
+import type { RoomDirectory, RoomFacts } from '../src/room.js';
 import { createMemoryStore, sessionMapKey } from '../src/store.js';
 
 const env = {
@@ -28,7 +29,13 @@ function evt(id: string, body: string, overrides: Partial<MatrixEvent> = {}): Ma
   };
 }
 
-async function setup() {
+const DM: RoomFacts = { isDirect: true, agentJoined: true };
+
+function directoryOf(facts: RoomFacts = DM): RoomDirectory {
+  return { async facts() { return facts; } };
+}
+
+async function setup(facts: RoomFacts = DM) {
   const clock = createFakeClock(0);
   const published: Array<{ subject: string; envelope: InboundEnvelope; msgId: string }> = [];
   const publisher: Publisher = {
@@ -46,6 +53,7 @@ async function setup() {
     store: createMemoryStore(),
     publisher,
     platform: {} as PlatformClient,
+    roomDirectory: directoryOf(facts),
     rng: createSeededRng(7),
     clock,
   });
@@ -139,6 +147,7 @@ describe('入站编排', () => {
           deleted.push(sessionId);
         },
       } as unknown as PlatformClient,
+      roomDirectory: directoryOf(),
       rng: createSeededRng(3),
       clock,
     });
@@ -159,6 +168,7 @@ describe('入站编排', () => {
       store,
       publisher: { async publish() {}, async close() {} },
       platform: {} as PlatformClient,
+      roomDirectory: directoryOf(),
       rng: createSeededRng(17),
       clock,
     });
@@ -208,6 +218,30 @@ describe('入站编排', () => {
       { mxc: 'mxc://hs/m1', name: '报告.pdf', size: 2048, mime: 'application/pdf' },
     ]);
     expect(published[0]?.envelope.text).toBe('[附件] 报告.pdf（application/pdf，2.0KB）');
+  });
+
+  it('群房间（三人）没 @ 智能体：不触发', async () => {
+    const { app, clock, published } = await setup({ isDirect: false, agentJoined: true });
+    await app.handleEvent(evt('$g1', '大家好，今天讨论一下'));
+    clock.advance(5000);
+    await tick();
+    expect(published).toHaveLength(0);
+  });
+
+  it('群房间里 @ 到智能体：触发', async () => {
+    const { app, clock, published } = await setup({ isDirect: false, agentJoined: true });
+    await app.handleEvent(evt('$g2', '@dsh-pilot 帮忙看下'));
+    clock.advance(1300);
+    await tick();
+    expect(published).toHaveLength(1);
+  });
+
+  it('智能体不在房里：不触发（AS 在房不等于智能体在房）', async () => {
+    const { app, clock, published } = await setup({ isDirect: false, agentJoined: false });
+    await app.handleEvent(evt('$g3', '@dsh-pilot 帮忙看下'));
+    clock.advance(5000);
+    await tick();
+    expect(published).toHaveLength(0);
   });
 });
 

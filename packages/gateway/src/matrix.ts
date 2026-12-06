@@ -3,6 +3,8 @@
  *
  * 所有请求走 `?user_id=` 指定虚拟用户，服务端凭 AS token 授权。
  */
+import { assertAsLocalpart, resolveSenderMxid } from './mxid.js';
+
 export interface MatrixSenderOptions {
   readonly baseUrl: string;
   readonly asToken: string;
@@ -41,6 +43,7 @@ export class MatrixSender {
   private readonly timeoutMs: number;
 
   constructor(options: MatrixSenderOptions) {
+    assertAsLocalpart(options.senderLocalpart);
     this.baseUrl = options.baseUrl.replace(/\/$/, '');
     this.token = options.asToken;
     this.serverName = options.serverName;
@@ -51,8 +54,7 @@ export class MatrixSender {
   }
 
   private userFor(sender?: string): string {
-    if (!sender) return this.userId;
-    return sender.startsWith('@') ? sender : `@${sender}:${this.serverName}`;
+    return resolveSenderMxid(sender, this.serverName, this.userId);
   }
 
   private async put(path: string, body: unknown, sender?: string): Promise<Record<string, unknown>> {

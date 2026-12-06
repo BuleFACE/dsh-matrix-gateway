@@ -50,7 +50,7 @@ export interface AgentSpec {
   readonly concurrency: number;
 }
 
-const LOCALPART = /^[a-z0-9._=\-/]+$/;
+const LOCALPART = /^dsh-[a-z0-9._=-]{1,60}$/;
 
 function read(env: NodeJS.ProcessEnv, key: string): string | undefined {
   const value = env[key]?.trim();

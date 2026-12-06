@@ -4,6 +4,7 @@ import type { AgentSpec, GatewayConfig } from './config.js';
 import { composeTurnText, parseMatrixAttachments } from './files.js';
 import type { MatrixEvent } from './http.js';
 import type { PlatformClient } from './platform.js';
+import type { RoomDirectory, RoomFacts } from './room.js';
 import { buildSessionKey, evaluateTrigger } from './trigger.js';
 import { sessionMapKey, type Store } from './store.js';
 
@@ -19,6 +20,8 @@ export interface GatewayAppDeps {
   readonly store: Store;
   readonly publisher: Publisher;
   readonly platform: PlatformClient;
+  /** 房间事实（私聊/成员）查询；触发判定不猜房间类型。 */
+  readonly roomDirectory: RoomDirectory;
   readonly rng: Rng;
   readonly clock?: Clock;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
@@ -57,6 +60,16 @@ export class GatewayApp {
     return agents.find((a) => a.rooms.length > 0 && a.rooms.includes(roomId)) ?? agents[0];
   }
 
+  /**
+   * 配置里显式列出的房间视为「智能体已在房」（配置即 ACL，AS 收得到事件就说明在房）；
+   * 其余房间查 Synapse，查不到就按不在房处理。
+   */
+  private async roomFactsFor(roomId: string, agent: AgentSpec): Promise<RoomFacts> {
+    if (agent.rooms.includes(roomId)) return { isDirect: false, agentJoined: true };
+    const agentMxid = `@${agent.localpart}:${this.deps.config.matrix.serverName}`;
+    return this.deps.roomDirectory.facts(roomId, agentMxid);
+  }
+
   /** 审计失败只记日志，不能阻断主流程。 */
   private async audit(entry: Parameters<Store['writeAudit']>[0]): Promise<void> {
     try {
@@ -93,6 +106,12 @@ export class GatewayApp {
       return;
     }
 
+    // 只对消息查房间事实：invite/join 阶段幽灵还没进房，查了只会 403 并把负缓存带进首条消息
+    if (event.type !== 'm.room.message') {
+      this.deps.log?.('未触发', { eventId: event.event_id, reason: 'not_message' });
+      return;
+    }
+
     const content = event.content ?? {};
     const relates = content['m.relates_to'];
     const threadRoot =
@@ -100,18 +119,20 @@ export class GatewayApp {
         ? String((relates as Record<string, unknown>)['event_id'])
         : '';
 
+    const facts = await this.roomFactsFor(event.room_id, agent);
     const decision = evaluateTrigger({
       eventId: event.event_id,
       roomId: event.room_id,
       senderMxid: event.sender,
       type: event.type,
       content,
-      isDirect: agent.trigger.includes('dm') && !agent.rooms.some((r) => r === event.room_id),
+      // 私聊只认房间事实：成员恰好两人且含智能体。不能因为 rooms 为空就把群当 DM。
+      isDirect: agent.trigger.includes('dm') && facts.isDirect,
       agentMxid: `@${agent.localpart}:${this.deps.config.matrix.serverName}`,
       agentLocalpart: agent.localpart,
       allowedRooms: agent.rooms,
       alreadyProcessed: false,
-      isRoomMember: true,
+      isRoomMember: facts.agentJoined,
     });
 
     if (!decision.hit) {

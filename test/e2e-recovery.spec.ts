@@ -73,6 +73,7 @@ function boot(store: Store = createMemoryStore()): Harness {
     store,
     publisher,
     platform: {} as PlatformClient,
+    roomDirectory: { async facts() { return { isDirect: true, agentJoined: true }; } },
     rng: createSeededRng(7),
     clock,
   });

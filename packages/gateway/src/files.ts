@@ -1,4 +1,5 @@
 import type { AttachmentRef } from '@dsh-matrix/behavior';
+import { assertAsLocalpart, resolveSenderMxid } from './mxid.js';
 
 /**
  * 文件入站与出站（契约 §5）。
@@ -231,44 +232,81 @@ export interface MatrixMediaOptions {
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
   readonly txnId?: () => string;
+  /**
+   * 允许直接下载的外部主机（host 或 host:port）。默认空：只允许 mxc://（本 homeserver 媒体库）。
+   * 外部链接一律不带 AS token，避免把令牌发给第三方；不在白名单则回退成文本链接。
+   */
+  readonly externalHostAllowlist?: readonly string[];
+}
+
+function hostAllowed(url: URL, allowlist: readonly string[]): boolean {
+  const host = url.host.toLowerCase();
+  const hostname = url.hostname.toLowerCase();
+  return allowlist.some((entry) => {
+    const e = entry.trim().toLowerCase();
+    return e.length > 0 && (e === host || e === hostname);
+  });
 }
 
 /**
  * 真实 Matrix 媒体传输：下载走媒体库，上传走 /_matrix/media/v3/upload，
- * 发送走 rooms/.../send/m.room.message。所有请求带 AS token 与 user_id。
+ * 发送走 rooms/.../send/m.room.message。所有 Matrix 请求带 AS token 与 user_id；
+ * 外部 HTTP(S) 链接不带任何凭据，且必须显式进白名单。
  */
 export function createMatrixMediaTransport(options: MatrixMediaOptions): MediaTransport {
+  assertAsLocalpart(options.senderLocalpart);
   const baseUrl = options.baseUrl.replace(/\/$/, '');
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 60_000;
   const txnId = options.txnId ?? (() => crypto.randomUUID());
   const agentMxid = `@${options.senderLocalpart}:${options.serverName}`;
+  const externalAllowlist = options.externalHostAllowlist ?? [];
 
-  const userFor = (sender?: string): string => {
-    if (!sender) return agentMxid;
-    return sender.startsWith('@') ? sender : `@${sender}:${options.serverName}`;
-  };
+  const userFor = (sender?: string): string => resolveSenderMxid(sender, options.serverName, agentMxid);
 
   const authHeaders = (extra?: Record<string, string>): Record<string, string> => ({
     Authorization: `Bearer ${options.asToken}`,
     ...extra,
   });
 
-  const downloadUrl = (url: string): string => {
-    if (!url.startsWith(MXC_PREFIX)) return url;
-    const rest = url.slice(MXC_PREFIX.length);
-    const slash = rest.indexOf('/');
-    if (slash <= 0) throw new Error(`非法 mxc：${url}`);
-    const server = rest.slice(0, slash);
-    const mediaId = rest.slice(slash + 1);
-    return `${baseUrl}/_matrix/media/v3/download/${encodeURIComponent(server)}/${encodeURIComponent(mediaId)}`;
+  /**
+   * mxc → 本 homeserver 媒体库（带 AS token）；
+   * http(s) → 仅白名单主机、不带任何凭据；其他协议直接拒绝。
+   */
+  const downloadTarget = (url: string): { url: string; auth: boolean } => {
+    if (url.startsWith(MXC_PREFIX)) {
+      const rest = url.slice(MXC_PREFIX.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) throw new Error(`非法 mxc：${url}`);
+      const server = rest.slice(0, slash);
+      const mediaId = rest.slice(slash + 1);
+      return {
+        url: `${baseUrl}/_matrix/media/v3/download/${encodeURIComponent(server)}/${encodeURIComponent(mediaId)}`,
+        auth: true,
+      };
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error(`非法文件链接：${url}`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`不允许的文件协议：${parsed.protocol}`);
+    }
+    if (!hostAllowed(parsed, externalAllowlist)) {
+      throw new Error(`外部文件主机不在白名单：${parsed.host}`);
+    }
+    return { url: parsed.toString(), auth: false };
   };
 
   return {
     async sizeOf(url) {
-      const res = await doFetch(downloadUrl(url), {
+      const target = downloadTarget(url);
+      const res = await doFetch(target.url, {
         method: 'HEAD',
-        headers: authHeaders(),
+        headers: target.auth ? authHeaders() : {},
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) return null;
@@ -277,8 +315,9 @@ export function createMatrixMediaTransport(options: MatrixMediaOptions): MediaTr
     },
 
     async download(url, maxBytes) {
-      const res = await doFetch(downloadUrl(url), {
-        headers: authHeaders(),
+      const target = downloadTarget(url);
+      const res = await doFetch(target.url, {
+        headers: target.auth ? authHeaders() : {},
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`media ${res.status}`);
