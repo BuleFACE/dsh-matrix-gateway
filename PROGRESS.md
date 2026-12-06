@@ -2,14 +2,14 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 08:30 (CST)
+更新时间：2026-12-06 09:12 (CST)
 
 ## 当前状态
 
-- 分支 `main`，最近提交：`24c6c23`（#24 恢复与幂等）、`97a321f`（台账）、`095550b`（一键 e2e）
-- 测试：**180 passed / 19 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**15 条**（6 tracking + 9 子 issue：`#1 #10 #11 #29 #30 #33 #34 #35 #36`）
-- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5（含 #24）、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
+- 分支 `main`，最近提交：`e57db03`（#29 文件收发）、`24c6c23`（#24 恢复与幂等）、`095550b`（一键 e2e）
+- 测试：**201 passed / 20 spec**，`npm run typecheck` 干净
+- GitHub 未关 issue：**14 条**（6 tracking + 8 子 issue：`#1 #10 #11 #30 #33 #34 #35 #36`）
+- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I4（含 #29）、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
 
 ### 链路现状（真机跑通 ✅）
 
@@ -22,6 +22,7 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 
 - `scripts/e2e.sh`：一键（容器检查 → 健康 → `scripts/e2e.mjs`），2026-12-06 真机跑通，7s 收到回复
 - `scripts/recover-test.sh <roomId> <userId>`：真机验证重投幂等 / 重启 / 撤回（直接 PUT 网关 AS 事务入口，重复同一事务）
+- `scripts/file-test.sh <roomId> <userId>`：真机验证文件入站（m.file 事务）+ 出站三分支（附件/链接/降级，容器内跑 `filecheck.mjs`）
 - 幂等三层：网关 `processed_events`（Matrix event_id）→ im-bridge `run:<eventId>` 收据（NATS 重投只执行一次，成功才落）→ 出站 `txnId` ULID
 - `deploy/docker/Dockerfile`：多阶段（deps/build/runtime），镜像 **233MB**，运行镜像只带 dist + prod 依赖，`USER node`
 - 测试机部署：compose project `dsh-mg`，文件 `/home/raticat/dsh-mg/deploy/compose/docker-compose.yaml`，`.env` 在**同目录**（含 4 个 token + MATRIX_SERVER_NAME/MATRIX_HS_URL；源码重解包后必须重传）
@@ -37,15 +38,14 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 
 ## 下一步（按序做，一条一轮）
 
-1. **#29 MG-04-I4**：文件入站与出站（10MB 阈值、mxc 下载上传）
-2. **#30 MG-04-I5**：断线对账（`outbound_cursor` 已建表，接到 C7Stream 的 Last-Event-ID）
-3. **MG-05**：
+1. **#30 MG-04-I5**：断线对账（`outbound_cursor` 已建表，接到 C7Stream 的 Last-Event-ID）
+2. **MG-05**：
    - #33 k8s 清单（ARM64、双网络策略）
    - #34 离线包与 7z 分卷
    - #35 安全评审
    - #36 运维手册
-4. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush（若与 MG-05 抢时间，可放到收口前）
-5. **收口**：docs/05 issue 索引状态列同步 → 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
+3. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush
+4. **收口**：docs/05 issue 索引状态列同步 → 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
 
 ## 数值口径（未拍板）
 
@@ -74,6 +74,7 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 | 重新部署 | 本地 `git archive` 打包 → 上传 → VM 上 `rm -rf ~/dsh-mg && tar xzf` → `docker build -f deploy/docker/Dockerfile -t dsh-matrix-gateway:dev .` → 重传 `.env` → `docker compose -p dsh-mg up -d` |
 | 一键验收 | VM 上 `cd ~/dsh-mg && bash scripts/e2e.sh` |
 | 恢复/撤回验证 | VM 上 `bash scripts/recover-test.sh <roomId> <userId>`（需先有一次 e2e 产出房间） |
+| 文件收发验证 | VM 上 `bash scripts/file-test.sh <roomId> <userId>`（入站 m.file + 出站三分支） |
 
 ## 踩过的坑
 
@@ -91,3 +92,5 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - 测试机 platform-core 目前是 `DSH__ENGINE__ADAPTER=mock`，回复内容是 mock 文本，不代表模型能力
 - **AS 事务入口只收 `PUT`**（`/_matrix/app/v1/transactions/:txnId`），POST 一律 404；手动重投要用 PUT
 - 网关重启会丢内存短窗（kill -9 场景）：已进 `processed_events` 的消息 Synapse 不会重推，属于已知窗口；优雅停机走 `app.close()` 会 flushAll
+- 出站文件：平台还没有 deliverable 事件（mock 引擎不产出），`FileDeliverer` 已就绪待接线；10MB 阈值是契约固定值
+- 改完网关代码必须重新 `docker build`，`docker compose up -d` 不会自动重建镜像；验证前先 `docker exec matrix-gateway grep -c <新符号> dist/...` 确认镜像版本
