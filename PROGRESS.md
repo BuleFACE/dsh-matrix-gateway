@@ -2,14 +2,14 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 14:15 (CST)
+更新时间：2026-12-06 15:05 (CST)
 
 ## 当前状态
 
-- 分支 `main`，最近提交：`d763850`（#36 运维手册）、`9f9a58c`（#35 台账）、`77c0590`（#35 安全评审）
-- 测试：**235 passed / 23 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**9 条**（6 tracking + 3 子 issue：`#1 #10 #11`）
-- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I5、MG-05 I1–I5（含 #32 #33 #34 #35 #36）、#20 #21 #22 #23 #25 #26 #27 #28 #31
+- 分支 `main`，最近提交：`6e98bda`（#10 定时器边界）、`a7cf950`（#36 台账）、`d763850`（#36 运维手册）
+- 测试：**246 passed / 24 spec**，`npm run typecheck` 干净
+- GitHub 未关 issue：**8 条**（6 tracking + 2 子 issue：`#1 #11`）
+- 已关闭：MG-01 I1–I7、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I5、MG-05 I1–I5（含 #32 #33 #34 #35 #36）、#20 #21 #22 #23 #25 #26 #27 #28 #31
 
 ### 链路现状（真机跑通 ✅）
 
@@ -28,6 +28,7 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 - `deploy/offline/`：离线包（7z 分卷 + SHA256 + install/verify/uninstall）；`node deploy/offline/validate.mjs` 101 项自检；测试机整链演练通过（分卷校验、解包、导入、安装、healthz 200、幂等重装、卸载）
 - `docs/05-安全评审.md`：token / ACL / 注入面 / 部署面评审；高危项已修复（AS token 出仓并轮换、房间 ACL、媒体 SSRF/令牌外发），真机验证群/私聊 ACL 与旧令牌失效
 - `docs/06-运维手册.md`：值班版运行手册（分诊、巡检、启停发布、10 类故障、备份恢复、token 轮换、已知限制）；现场核对了容器/端口/消费者/库表基线，#36 已关
+- `packages/behavior/test/timers.spec.ts`：#10 定时器边界（1ms 短窗/硬顶、100 桶并发、dispose、flushAll 门控、WaitController、Dispatcher pause），11 条；结束均断言 `clock.pending()=0`
 - 对账语义：`outbound_cursor` 只前进（handler 成功才提交）；每页带稳定 `deliveryKey = c7:<sessionId>:<cursor>`，`OutboundPipeline` 据此派生 Matrix `txnId`，重放同页 Synapse 去重；`resyncRequired` 走 `onResync` 显式标记
 - 幂等三层：网关 `processed_events`（Matrix event_id）→ im-bridge `run:<eventId>` 收据（NATS 重投只执行一次，成功才落）→ 出站 `txnId` ULID
 - `deploy/docker/Dockerfile`：多阶段（deps/build/runtime），镜像 **233MB**，运行镜像只带 dist + prod 依赖，`USER node`
@@ -51,9 +52,8 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 
 ## 下一步（按序做，一条一轮）
 
-1. **#10 MG-01-I7**：定时器边界（假时钟/并发桶/dispose）
-2. **#11 MG-01-I8**：1000 桶并发 flush
-3. **收口**：docs/05 issue 索引（无状态列，只核对链接）→ 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
+1. **#11 MG-01-I8**：1000 桶并发 flush
+2. **收口**：docs/05 issue 索引（无状态列，只核对链接）→ 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
 
 ## 数值口径（未拍板）
 
