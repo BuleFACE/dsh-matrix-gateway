@@ -2,14 +2,14 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 10:35 (CST)
+更新时间：2026-12-06 12:05 (CST)
 
 ## 当前状态
 
-- 分支 `main`，最近提交：`def215a`（#30 C7 游标续传）、`6d114a0`（#29 台账）、`e57db03`（#29 文件收发）
+- 分支 `main`，最近提交：`6df33e1`（#33 k8s 清单）、`def215a`（#30 C7 游标续传）、`6d114a0`（#29 台账）
 - 测试：**213 passed / 21 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**13 条**（6 tracking + 7 子 issue：`#1 #10 #11 #33 #34 #35 #36`）
-- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I5（含 #24 #29 #30）、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
+- GitHub 未关 issue：**12 条**（6 tracking + 6 子 issue：`#1 #10 #11 #34 #35 #36`）
+- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5、MG-04 I1–I5、MG-05 I1–I2（含 #32 #33）、#20 #21 #22 #23 #25 #26 #27 #28 #31
 
 ### 链路现状（真机跑通 ✅）
 
@@ -24,6 +24,7 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - `scripts/recover-test.sh <roomId> <userId>`：真机验证重投幂等 / 重启 / 撤回（直接 PUT 网关 AS 事务入口，重复同一事务）
 - `scripts/file-test.sh <roomId> <userId>`：真机验证文件入站（m.file 事务）+ 出站三分支（附件/链接/降级，容器内跑 `filecheck.mjs`）
 - `scripts/reconcile-test.sh`：真机验证 C7 游标续传（三次进程：首次 5 事件 → 重启 0 新 → 新 turn 只补 5）
+- `deploy/k8s/`：ARM64 k3s 清单（base）+ 测试机叠加层；`node deploy/k8s/validate.mjs` 192 项自检；真机 k3s 已部署验证（Pod Ready、NodePort healthz 200）
 - 对账语义：`outbound_cursor` 只前进（handler 成功才提交）；每页带稳定 `deliveryKey = c7:<sessionId>:<cursor>`，`OutboundPipeline` 据此派生 Matrix `txnId`，重放同页 Synapse 去重；`resyncRequired` 走 `onResync` 显式标记
 - 幂等三层：网关 `processed_events`（Matrix event_id）→ im-bridge `run:<eventId>` 收据（NATS 重投只执行一次，成功才落）→ 出站 `txnId` ULID
 - `deploy/docker/Dockerfile`：多阶段（deps/build/runtime），镜像 **233MB**，运行镜像只带 dist + prod 依赖，`USER node`
@@ -39,15 +40,15 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - **AS token 实际值（2026-12-06 校验）**：as_token=`19c272a5ec174f59ca58647e246de4fbbba290da1ec067e7505bc87992521191`，hs_token=`771dbb98d872217d73867278ec63270a2cca9f2534ad36e38f8a92a4eb8b6d1f`（早期笔记里的 0cafbf/38165 已失效）
 - AS 命名空间独占：注册 `dsh-probe` 返回 `M_EXCLUSIVE`；e2e 用户必须用非 `dsh-` 前缀
 - platform-core 内部令牌 = `DSH__ARCHIVE__INTERNALTOKEN` = `0d7047feb296d30b5f0bbf67402a6063`
+- **测试机 k3s**：单节点 `raticat`（v1.36.5+k3s1，amd64，containerd），kubectl 在 `/usr/local/bin/kubectl`；网关镜像已 `docker save` + `sudo k3s ctr images import` 成 `docker.io/library/dsh-matrix-gateway:dev`。k8s 验证用的 `dsh-mg-test` 命名空间已删干净，`dsh-mg` 生产命名空间未创建
 
 ## 下一步（按序做，一条一轮）
 
-1. **#33 MG-05-I2**：k8s 清单（ARM64、双网络策略）
-2. **#34 MG-05-I3**：离线包与 7z 分卷
-3. **#35 MG-05-I4**：安全评审（token / ACL / 注入面）
-4. **#36 MG-05-I5**：运维手册
-5. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush
-6. **收口**：docs/05 issue 索引（无状态列，只核对链接）→ 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
+1. **#34 MG-05-I3**：离线包与 7z 分卷
+2. **#35 MG-05-I4**：安全评审（token / ACL / 注入面）
+3. **#36 MG-05-I5**：运维手册
+4. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush
+5. **收口**：docs/05 issue 索引（无状态列，只核对链接）→ 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
 
 ## 数值口径（未拍板）
 
@@ -78,6 +79,9 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 | 恢复/撤回验证 | VM 上 `bash scripts/recover-test.sh <roomId> <userId>`（需先有一次 e2e 产出房间） |
 | 文件收发验证 | VM 上 `bash scripts/file-test.sh <roomId> <userId>`（入站 m.file + 出站三分支） |
 | C7 对账验证 | VM 上 `bash scripts/reconcile-test.sh`（自建会话跑两轮，三次进程验证续传） |
+| k8s 清单自检 | `node deploy/k8s/validate.mjs`（192 项，纯 Node 无依赖） |
+| k8s 渲染 | `kubectl kustomize deploy/k8s/base`（或在 VM 上 `kubectl kustomize deploy/k8s/overlays/test-k3s`） |
+| k8s 真机验证 | VM 上 `kubectl apply -k deploy/k8s/overlays/test-k3s`，NodePort `30900/healthz`；完事 `kubectl delete -k` 同一路径 |
 
 ## 踩过的坑
 
@@ -97,5 +101,9 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - 网关重启会丢内存短窗（kill -9 场景）：已进 `processed_events` 的消息 Synapse 不会重推，属于已知窗口；优雅停机走 `app.close()` 会 flushAll
 - 出站文件：平台还没有 deliverable 事件（mock 引擎不产出），`FileDeliverer` 已就绪待接线；10MB 阈值是契约固定值
 - 改完网关代码必须重新 `docker build`，`docker compose up -d` 不会自动重建镜像；验证前先 `docker exec matrix-gateway grep -c <新符号> dist/...` 确认镜像版本
+- **kustomize 补丁要带 `metadata.namespace`**：base 资源显式写了 `namespace`，叠加层的 strategic merge patch 不带 namespace 会报 “no matches for Id ... [noNs]”
+- **k3s（kube-router）出站 `ipBlock` 对节点自身 IP 不生效**：策略里写 `192.168.66.10/32`，Pod 仍然 ECONNREFUSED；空规则立刻可达。测试叠加层因此整体放开出站，生产用 `namespaceSelector`
+- **默认拒绝下别用 httpGet 探针**：kubelet 探针源地址是节点 IP 会被拦；清单统一用容器内 exec + `fetch 127.0.0.1`
+- 命名空间开了 `restricted` 后，`kubectl run` 默认参数会被准入拒绝（这是预期，验证时别当成故障）
 - C7 投影只活在 platform-core 进程内存：平台重启后旧会话要重新 open 才有投影；NATS 之后的新事件照常进
 - 真机脚本里的 C7 检查要用容器内 env（`C7_INTERNAL_TOKEN`），宿主机 curl 拿不到
