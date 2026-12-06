@@ -1,5 +1,5 @@
 import type { InboundEnvelope } from '@dsh-matrix/gateway';
-import { PlatformClient, SessionBusyError, sessionMapKey, type Store } from '@dsh-matrix/gateway';
+import { formatBytes, PlatformClient, SessionBusyError, sessionMapKey, type Store } from '@dsh-matrix/gateway';
 
 export interface BridgeOptions {
   readonly natsUrl: string;
@@ -59,7 +59,8 @@ export class ImBridge {
       return 'skipped';
     }
 
-    if (!envelope.text.trim()) return 'skipped';
+    const text = envelopeText(envelope);
+    if (!text.trim()) return 'skipped';
 
     const agentId = envelope.subjectRef.replace(/^agent:/, '');
     const { roomId, threadRoot } = envelope.matrix;
@@ -91,7 +92,7 @@ export class ImBridge {
 
     const runTurn = async (sid: string): Promise<Record<string, unknown>[]> => {
       const collected: Record<string, unknown>[] = [];
-      await this.deps.platform.turn(sid, envelope.text, (ev) => collected.push(ev));
+      await this.deps.platform.turn(sid, text, (ev) => collected.push(ev));
       return collected;
     };
 
@@ -134,8 +135,17 @@ export class ImBridge {
   }
 }
 
-/** 平台 NDJSON 里 error 事件表示会话已不存在。 */
-function sessionGone(events: readonly Record<string, unknown>[]): boolean {
+/** 纯文件消息没有正文时，用附件事实拼一句给引擎（不做语义判断）。 */
+function envelopeText(envelope: InboundEnvelope): string {
+  if (envelope.text.trim()) return envelope.text;
+  const list = envelope.attachments ?? [];
+  if (list.length === 0) return '';
+  return list
+    .map((a) => `[附件] ${a.name ?? a.mxc}${a.size !== undefined ? `（${formatBytes(a.size)}）` : ''}`)
+    .join('\n');
+}
+
+/** 平台 NDJSON 里 error 事件表示会话已不存在。 */function sessionGone(events: readonly Record<string, unknown>[]): boolean {
   return events.some(
     (ev) =>
       ev['type'] === 'error' &&

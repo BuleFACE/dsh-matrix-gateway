@@ -35,6 +35,19 @@ export {
   type DeliverResult,
 } from './outbound-pipeline.js';
 export { GatewayApp } from './app.js';
+export {
+  FILE_THRESHOLD_BYTES,
+  FileDeliverer,
+  FileTooLargeError,
+  attachmentHint,
+  createMatrixMediaTransport,
+  formatBytes,
+  parseMatrixAttachments,
+  type DeliverableFile,
+  type FileDelivery,
+  type FileTarget,
+  type MediaTransport,
+} from './files.js';
 
 export interface Bootstrapped {
   readonly config: GatewayConfig;

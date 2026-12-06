@@ -1,6 +1,7 @@
 import { type Clock, Merger, type MergedTurn, type Rng, systemClock } from '@dsh-matrix/behavior';
 import { buildInboundEnvelope, inboundSubject, type InboundEnvelope, type Publisher } from './bus.js';
 import type { AgentSpec, GatewayConfig } from './config.js';
+import { attachmentHint, parseMatrixAttachments } from './files.js';
 import type { MatrixEvent } from './http.js';
 import type { PlatformClient } from './platform.js';
 import { buildSessionKey, evaluateTrigger } from './trigger.js';
@@ -143,12 +144,14 @@ export class GatewayApp {
     // 桶 id：发送者 + 房间 + 线程根，保证不同房间/线程互不串话
     const bucketId = `${event.sender}\u0000${event.room_id}\u0000${threadRoot}`;
     this.lastAgent.set(bucketId, agent.id);
+    const attachments = parseMatrixAttachments(content);
     this.merger.push({
       orgId: this.deps.config.bus.orgId,
       senderId: bucketId,
       messageId: event.event_id,
       text: body,
       receivedAt: this.clock.now(),
+      ...(attachments.length > 0 ? { attachments } : {}),
     });
   }
 
@@ -207,9 +210,20 @@ export class GatewayApp {
       roomId,
       threadRoot,
       senderMxid,
-      text: turn.text,
+      // 纯文件消息没有正文，给引擎一句纯事实的附件说明
+      text: turn.text.trim() ? turn.text : attachmentHint(turn.attachments),
       occurredAt: this.clock.now(),
       ttlSeconds: this.deps.config.bus.inboundTtlSeconds,
+      ...(turn.attachments.length > 0
+        ? {
+            attachments: turn.attachments.map((a) => ({
+              mxc: a.uri,
+              ...(a.name !== undefined ? { name: a.name } : {}),
+              ...(a.sizeBytes !== undefined ? { size: a.sizeBytes } : {}),
+              ...(a.mime !== undefined ? { mime: a.mime } : {}),
+            })),
+          }
+        : {}),
     });
 
     await this.deps.publisher.publish(
