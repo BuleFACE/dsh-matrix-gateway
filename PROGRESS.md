@@ -114,7 +114,7 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 - **真机通过项**：token/通路对齐、模式切换（c7/ndjson）、回滚、验收脚本交付四项通过。
 - **未取得项**：c7 正向（收到回复 + 游标前进 + 重启不重复）未取得。根因：平台侧 `platform-core` 现为进程内 `mock` 适配器，不经 `engine-bridge` → NATS `DSH_SESSIONS` 无事件 → C7 投影恒空（`events count=0`）；mock 回复走真实入站路径可收到 Matrix 文本，但不进 C7 投影。
 - **跟踪**：GitHub issue #59（`[MG-06-I10]`）。解除条件：平台侧接一个经 `engine-bridge` 出事件的引擎（内网千问或桥接型 mock profile），或经同意的 fixture 事件；再接 c7 正向验收。
-- **证据指针**：PR #51–#58；issue #43–#49、#57、#59；现场备份 `~/dsh-b30/deploy/compose/docker-compose.yml.bak-mg-dshbridge`；现场状态 adapter=mock、出站模式 ndjson。
+- **证据指针**：PR #51–#58、#60；issue #43–#49、#57、#59；现场备份 `~/dsh-b30/deploy/compose/docker-compose.yml.bak-mg-dshbridge`；现场状态 adapter=mock、出站模式 ndjson。
 
 
 
