@@ -2,14 +2,14 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 08:05 (CST)
+更新时间：2026-12-06 08:30 (CST)
 
 ## 当前状态
 
-- 分支 `main`，最近提交：`095550b`（一键 e2e）、`8001341`（会话自愈）、`89300fe`（按 agent 身份代发）、`5bb5b3c`（事件归一）、`28f62a5`（Dockerfile 多阶段）
-- 测试：**172 passed / 18 spec**，`npm run typecheck` 干净
-- GitHub 未关 issue：**16 条**（6 tracking + 10 子 issue）
-- 已关闭：MG-01 I1–I6、MG-02 I1–I9 全部、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
+- 分支 `main`，最近提交：`24c6c23`（#24 恢复与幂等）、`97a321f`（台账）、`095550b`（一键 e2e）
+- 测试：**180 passed / 19 spec**，`npm run typecheck` 干净
+- GitHub 未关 issue：**15 条**（6 tracking + 9 子 issue：`#1 #10 #11 #29 #30 #33 #34 #35 #36`）
+- 已关闭：MG-01 I1–I6、MG-02 I1–I9、MG-03 I1–I5（含 #24）、#20 #21 #22 #23 #25 #26 #27 #28 #31 #32
 
 ### 链路现状（真机跑通 ✅）
 
@@ -21,6 +21,8 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 ```
 
 - `scripts/e2e.sh`：一键（容器检查 → 健康 → `scripts/e2e.mjs`），2026-12-06 真机跑通，7s 收到回复
+- `scripts/recover-test.sh <roomId> <userId>`：真机验证重投幂等 / 重启 / 撤回（直接 PUT 网关 AS 事务入口，重复同一事务）
+- 幂等三层：网关 `processed_events`（Matrix event_id）→ im-bridge `run:<eventId>` 收据（NATS 重投只执行一次，成功才落）→ 出站 `txnId` ULID
 - `deploy/docker/Dockerfile`：多阶段（deps/build/runtime），镜像 **233MB**，运行镜像只带 dist + prod 依赖，`USER node`
 - 测试机部署：compose project `dsh-mg`，文件 `/home/raticat/dsh-mg/deploy/compose/docker-compose.yaml`，`.env` 在**同目录**（含 4 个 token + MATRIX_SERVER_NAME/MATRIX_HS_URL；源码重解包后必须重传）
 
@@ -35,14 +37,14 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 
 ## 下一步（按序做，一条一轮）
 
-1. **#24 MG-03-I4**：恢复与幂等端到端（重启网关后同 event_id 不重复执行；断线重投不双发；会话自愈已做，补 kill -9 重启场景）
-2. **#29 MG-04-I4**：文件入站与出站（10MB 阈值、mxc 下载上传）
-3. **#30 MG-04-I5**：断线对账（`outbound_cursor` 已建表，接到 C7Stream 的 Last-Event-ID）
-4. **MG-05**：
+1. **#29 MG-04-I4**：文件入站与出站（10MB 阈值、mxc 下载上传）
+2. **#30 MG-04-I5**：断线对账（`outbound_cursor` 已建表，接到 C7Stream 的 Last-Event-ID）
+3. **MG-05**：
    - #33 k8s 清单（ARM64、双网络策略）
    - #34 离线包与 7z 分卷
    - #35 安全评审
    - #36 运维手册
+4. **MG-01 尾巴**：#10 定时器边界（假时钟/并发桶/dispose）、#11 1000 桶并发 flush（若与 MG-05 抢时间，可放到收口前）
 5. **收口**：docs/05 issue 索引状态列同步 → 关 6 条 tracking → PROGRESS 标 DONE → 提示用户删定时任务
 
 ## 数值口径（未拍板）
@@ -71,6 +73,7 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 | VM 传文件 | `python C:\Users\MR\AppData\Local\Temp\mm_put.py <本地> <远端>` |
 | 重新部署 | 本地 `git archive` 打包 → 上传 → VM 上 `rm -rf ~/dsh-mg && tar xzf` → `docker build -f deploy/docker/Dockerfile -t dsh-matrix-gateway:dev .` → 重传 `.env` → `docker compose -p dsh-mg up -d` |
 | 一键验收 | VM 上 `cd ~/dsh-mg && bash scripts/e2e.sh` |
+| 恢复/撤回验证 | VM 上 `bash scripts/recover-test.sh <roomId> <userId>`（需先有一次 e2e 产出房间） |
 
 ## 踩过的坑
 
@@ -86,3 +89,5 @@ Matrix 事务 → http.ts → app.ts(判定/幂等/合并/映射) → NATS ORG_E
 - **AS sender 不在房里**：出站必须以智能体 localpart 发（信封 `agentLocalpart`），用 `@dsh-gateway` 会 `M_FORBIDDEN`
 - **platform-core 重启后 session 失效只报 NDJSON error**：bridge 需识别 `已关闭/不存在` 并重开重试
 - 测试机 platform-core 目前是 `DSH__ENGINE__ADAPTER=mock`，回复内容是 mock 文本，不代表模型能力
+- **AS 事务入口只收 `PUT`**（`/_matrix/app/v1/transactions/:txnId`），POST 一律 404；手动重投要用 PUT
+- 网关重启会丢内存短窗（kill -9 场景）：已进 `processed_events` 的消息 Synapse 不会重推，属于已知窗口；优雅停机走 `app.close()` 会 flushAll
