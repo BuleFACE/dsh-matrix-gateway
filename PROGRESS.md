@@ -62,7 +62,7 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 1. 批负责人拆单/派单：I1～I8 一人一 issue，文件所有权互斥。
 2. 先并行 I1、I2、I3；I4 → I5 → I6 → I7 → I8。
 3. 测试机 192.168.66.10 上对齐 C7 token，跑 c7 模式 e2e；NDJSON 回滚开关必须实测。
-4. 收口后把 MG-06 回执写回本文件，并把批次状态改为 DONE。
+4. MG-06 回执已写回本文件；结论为「代码收口，真机正向受阻」（见下方 MG-06 节），未标 DONE。
 5. ARM64、离线包、模型接入仍按原计划后置，不混入本批。
 
 ## 收口记录
@@ -109,6 +109,12 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 - **收口条件**：`typecheck` + `test` 绿；测试机 c7 模式 e2e 有回复；`outbound_cursor` 前进；重启后不重复；`OUTBOUND_MODE=ndjson` 可回滚。
 - **拆单核对（2026-12-07，批负责人）**：原表 I3/I4 与仓库已有 `RunAggregator`/`OutboundReconciler` 重复，I5/I6 文件所有权错位，I6 漏 compose 清单。已改单，见 `docs/07` §4.1；派单以 §4.1 为准。核对结论：`reconcile.ts`(delta+catchUp+游标+deliveryKey)、`outbound-pipeline.ts`(稳定 txnId)、`store.ts`(outbound_cursor) 全部现成，I2/I3/I4 只补缺口，不重写。
 - **派单波次**：W1 = I1/I2/I3 并行；W2 = I4；W3 = I5；W4 = I6；W5 = I7（真机）；W6 = I8。每个 issue 一分支 `issue/mg-06-Ix` → PR 指 `batch/mg-06`。
+- **收口结论（2026-12-07）**：**代码收口，真机正向受阻（外部前置：平台侧引擎）**；本批不标 DONE。
+- **代码**：I1–I6 + I9 已全部 squash 合并进 `batch/mg-06`；单测 28 文件 / 289 例全绿；`tsc --noEmit` 干净。
+- **真机通过项**：token/通路对齐、模式切换（c7/ndjson）、回滚、验收脚本交付四项通过。
+- **未取得项**：c7 正向（收到回复 + 游标前进 + 重启不重复）未取得。根因：平台侧 `platform-core` 现为进程内 `mock` 适配器，不经 `engine-bridge` → NATS `DSH_SESSIONS` 无事件 → C7 投影恒空（`events count=0`）；mock 回复走真实入站路径可收到 Matrix 文本，但不进 C7 投影。
+- **跟踪**：GitHub issue #59（`[MG-06-I10]`）。解除条件：平台侧接一个经 `engine-bridge` 出事件的引擎（内网千问或桥接型 mock profile），或经同意的 fixture 事件；再接 c7 正向验收。
+- **证据指针**：PR #51–#58、#60；issue #43–#49、#57、#59；现场备份 `~/dsh-b30/deploy/compose/docker-compose.yml.bak-mg-dshbridge`；现场状态 adapter=mock、出站模式 ndjson。
 
 
 
