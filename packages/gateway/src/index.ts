@@ -145,3 +145,12 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
 }
 
 export type { InboundEnvelope as InboundEnvelopeType };
+
+export {
+  C7SessionMissingError,
+  createC7SnapshotClient,
+  type C7Snapshot,
+  type C7SnapshotClient,
+  type C7SnapshotClientOptions,
+} from './c7-snapshot.js';
+export { C7RunSplitter, type C7RunDone, type SplitterCtx } from './c7-runs.js';
