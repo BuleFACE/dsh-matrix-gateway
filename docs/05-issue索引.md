@@ -1,17 +1,19 @@
 # Issue 索引
 
-截至 2026-12-06。看板：<https://github.com/BuleFACE/dsh-matrix-gateway/issues>
+截至 2026-12-06 15:20。看板：<https://github.com/BuleFACE/dsh-matrix-gateway/issues>
 
 ## 批次跟踪
 
 | 批次 | 跟踪 issue | 状态 |
 |---|---|---|
-| MG-00 契约与环境 | [#37](https://github.com/BuleFACE/dsh-matrix-gateway/issues/37) | open |
-| MG-01 行为层 | [#38](https://github.com/BuleFACE/dsh-matrix-gateway/issues/38) | open |
-| MG-02 链路层 | [#39](https://github.com/BuleFACE/dsh-matrix-gateway/issues/39) | open |
-| MG-03 集成 | [#40](https://github.com/BuleFACE/dsh-matrix-gateway/issues/40) | open |
-| MG-04 可用性 | [#41](https://github.com/BuleFACE/dsh-matrix-gateway/issues/41) | open |
-| MG-05 生产化 | [#42](https://github.com/BuleFACE/dsh-matrix-gateway/issues/42) | open |
+| MG-00 契约与环境 | [#37](https://github.com/BuleFACE/dsh-matrix-gateway/issues/37) | closed（#1 待拍板） |
+| MG-01 行为层 | [#38](https://github.com/BuleFACE/dsh-matrix-gateway/issues/38) | closed |
+| MG-02 链路层 | [#39](https://github.com/BuleFACE/dsh-matrix-gateway/issues/39) | closed |
+| MG-03 集成 | [#40](https://github.com/BuleFACE/dsh-matrix-gateway/issues/40) | closed |
+| MG-04 可用性 | [#41](https://github.com/BuleFACE/dsh-matrix-gateway/issues/41) | closed |
+| MG-05 生产化 | [#42](https://github.com/BuleFACE/dsh-matrix-gateway/issues/42) | closed |
+
+> 2026-12-06 15:20 收口：6 条批次跟踪已关；唯一 open 为 **#1**（判据 11 数值口径待用户拍板）。#2–#36 全部关闭。
 
 ## MG-00 契约与环境
 
