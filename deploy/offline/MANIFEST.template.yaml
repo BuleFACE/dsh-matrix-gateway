@@ -1,0 +1,18 @@
+# 离线包清单（构建时由 build-offline.sh 渲染）
+package: dsh-matrix-gateway-offline
+version: "__VERSION__"
+arch: "__ARCH__"
+built_at: "__BUILT_AT__"
+git_commit: "__GIT_COMMIT__"
+image:
+  reference: "dsh-matrix-gateway:__VERSION__"
+  source: "__SOURCE_IMAGE__"
+  id: "__IMAGE_ID__"
+  tar: "images/dsh-matrix-gateway.tar"
+components:
+  - matrix-gateway
+  - im-bridge
+manifests:
+  k8s: "manifests/k8s"
+  synapse_registration: "manifests/matrix/registration.template.yaml"
+  nats_streams: "manifests/nats/streams.sh"

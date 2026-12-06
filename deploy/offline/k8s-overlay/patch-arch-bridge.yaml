@@ -1,0 +1,11 @@
+# 构建时按 --arch 渲染：ARM64 包写 arm64，x86 演练包写 amd64。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: im-bridge
+  namespace: dsh-mg
+spec:
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: __ARCH__

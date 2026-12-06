@@ -1,0 +1,33 @@
+# 离线安装用的 k8s 叠加层：把镜像换成本地导入的 dsh-matrix-gateway:<version>，
+# 并把节点架构改成本包声明的架构。
+#
+# 构建时会把 __VERSION__ / __ARCH__ 替换成真实值。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dsh-mg
+
+resources:
+  - ../../base
+
+images:
+  - name: harbor.dsh.local/dsh/dsh-matrix-gateway
+    newName: dsh-matrix-gateway
+    newTag: "__VERSION__"
+
+patches:
+  - path: patch-delete-configmap.yaml
+  - path: patch-arch-gateway.yaml
+  - path: patch-arch-bridge.yaml
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: matrix-gateway
+    path: patch-remove-pullsecret.yaml
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: im-bridge
+    path: patch-remove-pullsecret.yaml

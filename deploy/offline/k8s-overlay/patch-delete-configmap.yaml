@@ -1,0 +1,8 @@
+# 删掉 base 里带默认值的 ConfigMap：离线安装时由 install.sh 用 config.env 生成，
+# 否则 apply -k 会用默认值把现场配置覆盖回去。
+$patch: delete
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dsh-mg-config
+  namespace: dsh-mg
