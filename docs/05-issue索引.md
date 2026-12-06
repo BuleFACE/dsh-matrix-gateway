@@ -1,26 +1,26 @@
 # Issue 索引
 
-截至 2026-12-06 15:20。看板：<https://github.com/BuleFACE/dsh-matrix-gateway/issues>
+截至 2026-12-06 15:40。看板：<https://github.com/BuleFACE/dsh-matrix-gateway/issues>
 
 ## 批次跟踪
 
 | 批次 | 跟踪 issue | 状态 |
 |---|---|---|
-| MG-00 契约与环境 | [#37](https://github.com/BuleFACE/dsh-matrix-gateway/issues/37) | closed（#1 待拍板） |
+| MG-00 契约与环境 | [#37](https://github.com/BuleFACE/dsh-matrix-gateway/issues/37) | closed |
 | MG-01 行为层 | [#38](https://github.com/BuleFACE/dsh-matrix-gateway/issues/38) | closed |
 | MG-02 链路层 | [#39](https://github.com/BuleFACE/dsh-matrix-gateway/issues/39) | closed |
 | MG-03 集成 | [#40](https://github.com/BuleFACE/dsh-matrix-gateway/issues/40) | closed |
 | MG-04 可用性 | [#41](https://github.com/BuleFACE/dsh-matrix-gateway/issues/41) | closed |
 | MG-05 生产化 | [#42](https://github.com/BuleFACE/dsh-matrix-gateway/issues/42) | closed |
 
-> 2026-12-06 15:20 收口：6 条批次跟踪已关；唯一 open 为 **#1**（判据 11 数值口径待用户拍板）。#2–#36 全部关闭。
+> 2026-12-06 15:40 最终收口：**42/42 issue 全部关闭**。判据 11 定稿为「保留 600/750/1200，均值 800–900」。
 
 ## MG-00 契约与环境
 
 | Key | Issue | 说明 |
 |---|---|---|
 | MG-00-I1 | — | 仓库骨架与 CI（初始提交已完成） |
-| MG-00-I2 | [#1](https://github.com/BuleFACE/dsh-matrix-gateway/issues/1) | 契约 v3 评审，定稿三角分布均值矛盾 |
+| MG-00-I2 | [#1](https://github.com/BuleFACE/dsh-matrix-gateway/issues/1) | 契约 v3 评审（已定稿：判据 11 均值 800–900） |
 | MG-00-I3 | [#2](https://github.com/BuleFACE/dsh-matrix-gateway/issues/2) | deploy 骨架复核 |
 | MG-00-I4 | [#3](https://github.com/BuleFACE/dsh-matrix-gateway/issues/3) | C7 开关 + Synapse 挂 AS 注册 |
 

@@ -19,8 +19,8 @@ describe('三角分布（短窗 T1）', () => {
     expect(Math.min(...samples)).toBeGreaterThanOrEqual(600);
     expect(Math.max(...samples)).toBeLessThanOrEqual(1200);
 
-    // 注意：判据 11 写的是 700–800，但 (600+750+1200)/3 = 850，契约参数下不可能达到。
-    // 已在 docs/02 附录记录，等 MG-00-I2 拍板（建议众数降到 550 → 783）。
+    // 判据 11 已定稿为 800–900（#1，2026-12-06）：(600+750+1200)/3 = 850。
+    // 不再采用“众数 550”：600/550/1200 不满足 min <= mode，triangular() 会抛 RangeError。
     const m = mean(samples);
     expect(m).toBeGreaterThan(800);
     expect(m).toBeLessThan(900);
