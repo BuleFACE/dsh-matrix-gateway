@@ -173,24 +173,59 @@ describe('ImBridge', () => {
 });
 
 describe('ImBridge c7 出站模式', () => {
-  it('turn 成功后依次 markProcessed → ensureBaseline → catchUp，且不调 onRun', async () => {
+  it('基线 → turn → markProcessed → catchUp，基线在 turn 之前且只 1 次，不调 onRun', async () => {
     const store = createMemoryStore();
     const markProcessed = vi.spyOn(store, 'markProcessed');
     const c7 = c7Stub();
+    const turn = vi.fn(async (_id: string, _text: string, onEvent?: (ev: Record<string, unknown>) => void) => {
+      onEvent?.({ type: 'text-delta', delta: '好' });
+    });
     const onRun = vi.fn(async (_env: InboundEnvelope, _events: readonly Record<string, unknown>[]) => {});
-    const bridge = new ImBridge({ platform: platformStub(), store, mode: 'c7', c7Outbound: c7, onRun });
+    const bridge = new ImBridge({
+      platform: platformStub({ turn } as Partial<PlatformClient>),
+      store,
+      mode: 'c7',
+      c7Outbound: c7,
+      onRun,
+    });
 
     expect(await bridge.handle(envelope())).toBe('ok');
 
     expect(onRun).not.toHaveBeenCalled();
     expect(c7.ensureBaseline).toHaveBeenCalledOnce();
     expect(c7.catchUp).toHaveBeenCalledOnce();
-    expect(markProcessed.mock.invocationCallOrder[0]!).toBeLessThan(
-      c7.ensureBaseline.mock.invocationCallOrder[0]!,
-    );
-    expect(c7.ensureBaseline.mock.invocationCallOrder[0]!).toBeLessThan(
-      c7.catchUp.mock.invocationCallOrder[0]!,
-    );
+    const order = {
+      baseline: c7.ensureBaseline.mock.invocationCallOrder[0]!,
+      turn: turn.mock.invocationCallOrder[0]!,
+      marked: markProcessed.mock.invocationCallOrder[0]!,
+      catchUp: c7.catchUp.mock.invocationCallOrder[0]!,
+    };
+    expect(order.baseline).toBeLessThan(order.turn);
+    expect(order.turn).toBeLessThan(order.marked);
+    expect(order.marked).toBeLessThan(order.catchUp);
+  });
+
+  it('基线读到快照 cursor=5 后，catchUp 从 5 起拉（本轮新增事件 >5 不被吞）', async () => {
+    const store = createMemoryStore();
+    // 模拟 I4 适配器基线：本地游标 0 时读快照，快照游标 5 写回本地。
+    const ensureBaseline = vi.fn(async (sid: string) => {
+      if ((await store.getCursor(sid)) === 0) await store.setCursor(sid, 5);
+    });
+    const startCursor = { value: -1 };
+    const catchUp = vi.fn(async (_env: InboundEnvelope, sid: string) => {
+      startCursor.value = await store.getCursor(sid);
+      return { drained: true };
+    });
+    const reset = vi.fn();
+    const bridge = new ImBridge({
+      platform: platformStub(),
+      store,
+      mode: 'c7',
+      c7Outbound: { ensureBaseline, catchUp, reset },
+    });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    expect(startCursor.value).toBe(5);
   });
 
   it('ndjson 模式只调 onRun，不碰 ensureBaseline / catchUp', async () => {
@@ -205,7 +240,7 @@ describe('ImBridge c7 出站模式', () => {
     expect(c7.catchUp).not.toHaveBeenCalled();
   });
 
-  it('c7 会话失效（404）重开一次：更新映射、reset 旧会话后再基线 + catchUp', async () => {
+  it('c7 会话失效（404）重开一次：重开 → 基线 → turn → catchUp，更新映射并 reset 旧会话', async () => {
     const store = createMemoryStore();
     const key = sessionMapKey('pilot', '!dm:hs', '$e1', '@alice:hs');
     await store.putSession({
@@ -218,17 +253,23 @@ describe('ImBridge c7 出站模式', () => {
     });
 
     const opens: Array<{ resume: boolean; preset: string }> = [];
+    const turns: string[] = [];
+    const turn = vi.fn(async (id: string, _text: string, onEvent?: (event: Record<string, unknown>) => void) => {
+      turns.push(id);
+      onEvent?.({ type: 'text-delta', delta: '好' });
+    });
     const platform = platformStub({
       async openSession(opts: { resume: boolean; preset: string }) {
         opens.push(opts);
         return { sessionId: `new-${opens.length}`, cwd: '/w' };
       },
+      turn,
     } as Partial<PlatformClient>);
 
     const ensureBaseline = vi.fn(async (sid: string) => {
       if (sid === 'old-1') throw new C7SessionMissingError(sid, '会话不存在');
     });
-    const catchUp = vi.fn(async (_env: InboundEnvelope, _sid: string) => ({ drained: true }));
+    const catchUp = vi.fn(async (_env: InboundEnvelope, sid: string) => ({ drained: true }));
     const reset = vi.fn();
     const bridge = new ImBridge({
       platform,
@@ -244,9 +285,42 @@ describe('ImBridge c7 出站模式', () => {
     expect(reset).toHaveBeenCalledWith('old-1');
     expect(ensureBaseline).toHaveBeenNthCalledWith(1, 'old-1');
     expect(ensureBaseline).toHaveBeenNthCalledWith(2, 'new-1');
+    expect(turns).toEqual(['new-1']);
     expect(catchUp).toHaveBeenCalledOnce();
     expect(catchUp.mock.calls[0]?.[1]).toBe('new-1');
     expect((await store.getSession(key))?.sessionId).toBe('new-1');
+
+    // 重开后的第二次基线必须在 turn 之前，turn 在 catchUp 之前。
+    expect(ensureBaseline.mock.invocationCallOrder[1]!).toBeLessThan(
+      turn.mock.invocationCallOrder[0]!,
+    );
+    expect(turn.mock.invocationCallOrder[0]!).toBeLessThan(
+      catchUp.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('c7 基线（turn 前）抛普通错误原样上抛，turn / 收据 / catchUp 均不执行', async () => {
+    const store = createMemoryStore();
+    const turn = vi.fn(async (_id: string, _text: string, onEvent?: (ev: Record<string, unknown>) => void) => {
+      onEvent?.({ type: 'text-delta', delta: '好' });
+    });
+    const markProcessed = vi.spyOn(store, 'markProcessed');
+    const ensureBaseline = vi.fn(async () => {
+      throw new Error('snapshot 500');
+    });
+    const catchUp = vi.fn(async () => ({ drained: true }));
+    const reset = vi.fn();
+    const bridge = new ImBridge({
+      platform: platformStub({ turn } as Partial<PlatformClient>),
+      store,
+      mode: 'c7',
+      c7Outbound: { ensureBaseline, catchUp, reset },
+    });
+
+    await expect(bridge.handle(envelope())).rejects.toThrow('snapshot 500');
+    expect(turn).not.toHaveBeenCalled();
+    expect(markProcessed).not.toHaveBeenCalled();
+    expect(catchUp).not.toHaveBeenCalled();
   });
 
   it('c7 出站其它错误记 error 日志不抛，返回 ok，无第二次补齐', async () => {
