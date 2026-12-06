@@ -40,6 +40,7 @@ export {
   FileDeliverer,
   FileTooLargeError,
   attachmentHint,
+  composeTurnText,
   createMatrixMediaTransport,
   formatBytes,
   parseMatrixAttachments,

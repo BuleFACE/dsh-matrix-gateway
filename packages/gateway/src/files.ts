@@ -80,6 +80,18 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
+/**
+ * 给引擎的文本：文件消息的 body 通常就是文件名，单发它丢大小/类型；
+ * 有附件时补一行纯事实说明；body 与文件名相同则不重复。
+ */
+export function composeTurnText(text: string, attachments: readonly AttachmentRef[] | undefined): string {
+  const hint = attachmentHint(attachments);
+  if (!hint) return text;
+  const body = text.trim();
+  if (!body || attachments?.some((a) => a.name === body)) return hint;
+  return `${text}\n${hint}`;
+}
+
 /** 平台映射出的一个产物文件；只有 path 表示链接映射还没落地。 */
 export interface DeliverableFile {
   readonly url?: string;

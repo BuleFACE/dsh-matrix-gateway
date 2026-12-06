@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   attachmentHint,
+  composeTurnText,
   createMatrixMediaTransport,
   FILE_THRESHOLD_BYTES,
   FileDeliverer,
@@ -63,6 +64,14 @@ describe('parseMatrixAttachments', () => {
       '[附件] a.pdf（application/pdf，2.0MB）',
     );
     expect(attachmentHint(undefined)).toBe('');
+  });
+
+  it('composeTurnText：同名 body 不重复，附言保留', () => {
+    const ref = [{ kind: 'file' as const, uri: 'mxc://hs/a', name: 'a.pdf', sizeBytes: 2 * MB, mime: 'application/pdf' }];
+    expect(composeTurnText('a.pdf', ref)).toBe('[附件] a.pdf（application/pdf，2.0MB）');
+    expect(composeTurnText('', ref)).toBe('[附件] a.pdf（application/pdf，2.0MB）');
+    expect(composeTurnText('看下这个', ref)).toBe('看下这个\n[附件] a.pdf（application/pdf，2.0MB）');
+    expect(composeTurnText('普通消息', [])).toBe('普通消息');
   });
 });
 

@@ -185,5 +185,29 @@ describe('入站编排', () => {
     const delta = Date.parse(env0.deadline) - Date.parse(env0.occurredAt);
     expect(delta).toBe(300_000);
   });
+
+  it('文件消息：信封带 mxc 附件，正文补附件说明', async () => {
+    const { app, clock, published } = await setup();
+    await app.handleEvent({
+      event_id: '$file-1',
+      room_id: '!dm-dsh-pilot:192.168.66.10',
+      sender: '@alice:192.168.66.10',
+      type: 'm.room.message',
+      content: {
+        msgtype: 'm.file',
+        body: '报告.pdf',
+        url: 'mxc://hs/m1',
+        info: { size: 2048, mimetype: 'application/pdf' },
+      },
+    });
+    clock.advance(1300);
+    await tick();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.attachments).toEqual([
+      { mxc: 'mxc://hs/m1', name: '报告.pdf', size: 2048, mime: 'application/pdf' },
+    ]);
+    expect(published[0]?.envelope.text).toBe('[附件] 报告.pdf（application/pdf，2.0KB）');
+  });
 });
 

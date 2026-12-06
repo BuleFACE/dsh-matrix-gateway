@@ -1,7 +1,7 @@
 import { type Clock, Merger, type MergedTurn, type Rng, systemClock } from '@dsh-matrix/behavior';
 import { buildInboundEnvelope, inboundSubject, type InboundEnvelope, type Publisher } from './bus.js';
 import type { AgentSpec, GatewayConfig } from './config.js';
-import { attachmentHint, parseMatrixAttachments } from './files.js';
+import { composeTurnText, parseMatrixAttachments } from './files.js';
 import type { MatrixEvent } from './http.js';
 import type { PlatformClient } from './platform.js';
 import { buildSessionKey, evaluateTrigger } from './trigger.js';
@@ -211,7 +211,7 @@ export class GatewayApp {
       threadRoot,
       senderMxid,
       // 纯文件消息没有正文，给引擎一句纯事实的附件说明
-      text: turn.text.trim() ? turn.text : attachmentHint(turn.attachments),
+      text: composeTurnText(turn.text, turn.attachments),
       occurredAt: this.clock.now(),
       ttlSeconds: this.deps.config.bus.inboundTtlSeconds,
       ...(turn.attachments.length > 0
