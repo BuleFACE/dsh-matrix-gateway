@@ -171,6 +171,13 @@ export function parseSseChunk(buffer: string): { frames: SseFrame[]; rest: strin
   return { frames, rest };
 }
 
+export interface C7StreamResume {
+  /** 断点游标（SSE id）：首连就带 Last-Event-ID，平台只补之后的帧。 */
+  readonly lastEventId?: string;
+  /** 每收到一帧游标回调，供上层持久化（断线对账）。 */
+  readonly onCursor?: (lastEventId: string) => void;
+}
+
 /**
  * SSE 客户端：自带重连（指数退避）与 Last-Event-ID 续传。
  * 只暴露 onEvent / close，不暴露原始流。
@@ -179,17 +186,30 @@ export class C7Stream {
   private readonly options: C7ClientOptions;
   private readonly sessionId: string;
   private readonly onEvent: (event: AgUiEvent) => void;
+  private readonly resume: C7StreamResume | undefined;
   private controller: AbortController | undefined;
   private closed = false;
   private lastId: string | undefined;
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(options: C7ClientOptions, sessionId: string, onEvent: (event: AgUiEvent) => void) {
+  constructor(
+    options: C7ClientOptions,
+    sessionId: string,
+    onEvent: (event: AgUiEvent) => void,
+    resume?: C7StreamResume,
+  ) {
     this.options = options;
     this.sessionId = sessionId;
     this.onEvent = onEvent;
+    this.resume = resume;
+    this.lastId = resume?.lastEventId;
     void this.loop();
+  }
+
+  /** 当前（最后见到的）游标。 */
+  lastEventId(): string | undefined {
+    return this.lastId;
   }
 
   private async loop(): Promise<void> {
@@ -234,7 +254,10 @@ export class C7Stream {
       const { frames, rest } = parseSseChunk(buffer);
       buffer = rest;
       for (const frame of frames) {
-        if (frame.id) this.lastId = frame.id;
+        if (frame.id) {
+          this.lastId = frame.id;
+          this.resume?.onCursor?.(frame.id);
+        }
         let payload: unknown;
         try {
           payload = JSON.parse(frame.data);

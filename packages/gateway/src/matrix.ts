@@ -19,6 +19,8 @@ export interface SendMessageInput {
   readonly threadRoot?: string;
   /** 以哪个虚拟用户发（localpart 或完整 mxid）；缺省用 senderLocalpart。 */
   readonly sender?: string;
+  /** 幂等事务号；重放同一业务步骤时必须传同一个，服务端只落一条。 */
+  readonly txnId?: string;
 }
 
 export interface ReactInput {
@@ -26,6 +28,7 @@ export interface ReactInput {
   readonly eventId: string;
   readonly emoji: string;
   readonly sender?: string;
+  readonly txnId?: string;
 }
 
 export class MatrixSender {
@@ -70,7 +73,7 @@ export class MatrixSender {
       body['m.relates_to'] = { rel_type: 'm.thread', event_id: input.threadRoot };
     }
     const res = await this.put(
-      `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.room.message/${this.txnId()}`,
+      `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.room.message/${input.txnId ?? this.txnId()}`,
       body,
       input.sender,
     );
@@ -87,7 +90,7 @@ export class MatrixSender {
 
   async react(input: ReactInput): Promise<void> {
     await this.put(
-      `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.reaction/${this.txnId()}`,
+      `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.reaction/${input.txnId ?? this.txnId()}`,
       { 'm.relates_to': { rel_type: 'm.annotation', event_id: input.eventId, key: input.emoji } },
       input.sender,
     );

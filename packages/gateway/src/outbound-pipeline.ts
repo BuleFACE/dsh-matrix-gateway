@@ -1,12 +1,33 @@
+import { createHash } from 'node:crypto';
 import { type Clock, Dispatcher, parseDsl, type Rng, type Segment, systemClock } from '@dsh-matrix/behavior';
 import type { InboundEnvelope } from './bus.js';
 import { RunAggregator, type AgUiEvent, type RunDone, normalizeEvent } from './outbound.js';
 
 /** 出站需要的 Matrix 能力，由 MatrixSender 或测试桩实现。 */
 export interface OutboundTarget {
-  sendMessage(input: { roomId: string; text: string; threadRoot?: string; sender?: string }): Promise<{ eventId: string }>;
+  sendMessage(input: {
+    roomId: string;
+    text: string;
+    threadRoot?: string;
+    sender?: string;
+    /** 幂等事务号：同一条消息重放时给同一个值，Synapse 只落一条。 */
+    txnId?: string;
+  }): Promise<{ eventId: string }>;
   setTyping(roomId: string, on: boolean, sender?: string): Promise<void>;
-  react(input: { roomId: string; eventId: string; emoji: string; sender?: string }): Promise<void>;
+  react(input: { roomId: string; eventId: string; emoji: string; sender?: string; txnId?: string }): Promise<void>;
+}
+
+export interface DeliverOptions {
+  /**
+   * 稳定投递键（对账页的 `deliveryKey`）。给了就按「键 + 段序号」派生 Matrix txnId，
+   * 断线重放同一页不会重复落消息。
+   */
+  readonly deliveryKey?: string;
+}
+
+/** 稳定 txnId：同一 key + 序号跨进程/重启都不变。 */
+export function stableTxnId(key: string, index: number): string {
+  return createHash('sha256').update(`${key}#${index}`).digest('hex').slice(0, 32);
 }
 
 export interface OutboundPipelineDeps {
@@ -54,6 +75,19 @@ export interface DeliverResult {
   readonly error?: string;
 }
 
+/** 按「投递键 + 段类型 + 序号」发号，重放同一页时号码完全一致。 */
+type TxnFactory = (kind: 'm' | 'r' | 'w' | 'e') => string;
+
+function createTxnFactory(deliveryKey?: string): TxnFactory | undefined {
+  if (!deliveryKey) return undefined;
+  const counters = new Map<string, number>();
+  return (kind) => {
+    const index = counters.get(kind) ?? 0;
+    counters.set(kind, index + 1);
+    return stableTxnId(`${deliveryKey}:${kind}`, index);
+  };
+}
+
 interface PendingWait {
   readonly timer: ReturnType<typeof setTimeout>;
   readonly tail: readonly Segment[];
@@ -61,6 +95,7 @@ interface PendingWait {
   readonly threadRoot: string;
   readonly sender: string | undefined;
   readonly sourceEventId: string;
+  readonly txn: TxnFactory | undefined;
 }
 
 /**
@@ -88,7 +123,11 @@ export class OutboundPipeline {
     return true;
   }
 
-  async deliver(envelope: InboundEnvelope, events: readonly AgUiEvent[]): Promise<DeliverResult> {
+  async deliver(
+    envelope: InboundEnvelope,
+    events: readonly AgUiEvent[],
+    options?: DeliverOptions,
+  ): Promise<DeliverResult> {
     const aggregator = new RunAggregator();
     let done: RunDone | undefined;
     for (const event of events) {
@@ -104,6 +143,7 @@ export class OutboundPipeline {
     const sender = this.deps.sender;
     /** 以智能体身份发言：AS 自己的 sender 通常不在房里，直接发会 403。 */
     const asSender = envelope.agentLocalpart;
+    const txn = createTxnFactory(options?.deliveryKey);
 
     if (done.error) {
       this.deps.log?.('run 失败，回执错误', { sessionId: envelope.sessionId, error: done.error });
@@ -111,6 +151,7 @@ export class OutboundPipeline {
         roomId,
         ...(threadRoot ? { threadRoot } : {}),
         ...(asSender ? { sender: asSender } : {}),
+        ...(txn ? { txnId: txn('e') } : {}),
         text: `⚠️ 执行失败：${done.error}`,
       });
       return { delivered: 1, stoppedAtWait: false, hasWait: false, error: done.error };
@@ -128,6 +169,7 @@ export class OutboundPipeline {
       chunks,
       envelope.matrix.eventId,
       asSender,
+      txn,
     );
 
     if (stoppedAtWait) {
@@ -135,7 +177,16 @@ export class OutboundPipeline {
       const tail = waitIndex >= 0 ? chunks.slice(waitIndex + 1) : [];
       if (waitSegment && waitSegment.kind === 'wait' && tail.length > 0) {
         const delayMs = this.sampleWaitMs(waitSegment);
-        this.armWait(envelope.sessionId, roomId, threadRoot, tail, delayMs, envelope.matrix.eventId, asSender);
+        this.armWait(
+          envelope.sessionId,
+          roomId,
+          threadRoot,
+          tail,
+          delayMs,
+          envelope.matrix.eventId,
+          asSender,
+          txn,
+        );
         this.deps.log?.('进入等待', { sessionId: envelope.sessionId, delayMs, pending: tail.length });
       }
     }
@@ -164,15 +215,16 @@ export class OutboundPipeline {
     delayMs: number,
     sourceEventId: string,
     sender: string | undefined,
+    txn: TxnFactory | undefined,
   ): void {
     this.cancelWait(sessionId);
     const timer = setTimeout(() => {
       this.pending.delete(sessionId);
-      void this.runSegments(sessionId, roomId, threadRoot, tail, sourceEventId, sender).catch((err: unknown) => {
+      void this.runSegments(sessionId, roomId, threadRoot, tail, sourceEventId, sender, txn).catch((err: unknown) => {
         this.deps.log?.('追问投递失败', { sessionId, error: (err as Error).message });
       });
     }, delayMs);
-    this.pending.set(sessionId, { timer, tail, roomId, threadRoot, sender, sourceEventId });
+    this.pending.set(sessionId, { timer, tail, roomId, threadRoot, sender, sourceEventId, txn });
   }
 
   private async runSegments(
@@ -182,6 +234,7 @@ export class OutboundPipeline {
     segments: readonly Segment[],
     sourceEventId: string,
     senderLocalpart?: string,
+    txn?: TxnFactory,
   ): Promise<{ sent: number; stoppedAtWait: boolean }> {
     const sender = this.deps.sender;
     const dispatcher = new Dispatcher({
@@ -195,6 +248,7 @@ export class OutboundPipeline {
             text: payload.text,
             ...(threadRoot ? { threadRoot } : {}),
             ...(senderLocalpart ? { sender: senderLocalpart } : {}),
+            ...(txn ? { txnId: txn('m') } : {}),
           });
         } else {
           await sender.react({
@@ -202,6 +256,7 @@ export class OutboundPipeline {
             eventId: sourceEventId,
             emoji: payload.emoji,
             ...(senderLocalpart ? { sender: senderLocalpart } : {}),
+            ...(txn ? { txnId: txn('r') } : {}),
           });
         }
       },

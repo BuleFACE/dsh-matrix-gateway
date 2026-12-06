@@ -29,11 +29,27 @@ export { MatrixSender, type MatrixSenderOptions, type SendMessageInput, type Rea
 export {
   OutboundPipeline,
   splitLongSegments,
+  stableTxnId,
   MESSAGE_LIMIT,
+  type DeliverOptions,
   type OutboundPipelineDeps,
   type OutboundTarget,
   type DeliverResult,
 } from './outbound-pipeline.js';
+export {
+  C7FatalError,
+  OutboundReconciler,
+  createC7DeltaSource,
+  parseDeltaPage,
+  type C7DeltaPage,
+  type C7DeltaSource,
+  type C7DeltaSourceOptions,
+  type C7Tail,
+  type CatchUpResult,
+  type OutboundReconcilerDeps,
+  type ReconcileHandler,
+  type ReconcilePage,
+} from './reconcile.js';
 export { GatewayApp } from './app.js';
 export {
   FILE_THRESHOLD_BYTES,
