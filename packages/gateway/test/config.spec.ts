@@ -91,6 +91,28 @@ describe('agents', () => {
   });
 });
 
+describe('出站模式 OUTBOUND_MODE', () => {
+  it('未设置时默认 ndjson', () => {
+    const c = loadConfig(base);
+    expect(c.platform.outboundMode).toBe('ndjson');
+  });
+
+  it('显式设置 c7 时解析为 c7', () => {
+    const c = loadConfig({ ...base, OUTBOUND_MODE: 'c7' });
+    expect(c.platform.outboundMode).toBe('c7');
+  });
+
+  it('值带前后空格时 trim 后判定', () => {
+    const c = loadConfig({ ...base, OUTBOUND_MODE: ' ndjson ' });
+    expect(c.platform.outboundMode).toBe('ndjson');
+  });
+
+  it.each(['C7', 'sse', '1'])('非法值 %s fail-closed 抛错，报错带变量名', (bad) => {
+    const env = { ...base, OUTBOUND_MODE: bad } as Record<string, string>;
+    expect(() => loadConfig(env)).toThrow(/OUTBOUND_MODE/);
+  });
+});
+
 describe('日志脱敏', () => {
   it('describeConfig 不包含任何 token', () => {
     const text = JSON.stringify(describeConfig(loadConfig(base)));
@@ -98,5 +120,14 @@ describe('日志脱敏', () => {
     expect(text).not.toContain('hs-token-value');
     expect(text).not.toContain('platform-token');
     expect(text).not.toContain('c7-token');
+  });
+
+  it('describeConfig 透出出站模式且不含 token 明文', () => {
+    const c = loadConfig({ ...base, OUTBOUND_MODE: 'c7' });
+    const view = describeConfig(c);
+    expect((view.platform as Record<string, unknown>).outboundMode).toBe('c7');
+    const text = JSON.stringify(view);
+    expect(text).not.toContain('c7-token');
+    expect(text).not.toContain('platform-token');
   });
 });

@@ -24,6 +24,8 @@ export interface GatewayConfig {
     readonly internalToken: string;
     readonly c7Token: string;
     readonly c7OrgId: string;
+    /** 出站模式：ndjson 走原 platform.turn 链路；c7 走 AG-UI 投影。默认 ndjson。 */
+    readonly outboundMode: 'ndjson' | 'c7';
   };
   readonly pg: { readonly url: string; readonly schema: string };
   readonly behavior: {
@@ -69,6 +71,13 @@ function num(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   const value = Number(raw);
   if (!Number.isFinite(value)) throw new Error(`环境变量 ${key} 不是数字：${raw}`);
   return value;
+}
+
+function parseOutboundMode(env: NodeJS.ProcessEnv, key: string): 'ndjson' | 'c7' {
+  const raw = read(env, key);
+  if (!raw) return 'ndjson';
+  if (raw === 'ndjson' || raw === 'c7') return raw;
+  throw new Error(`环境变量 ${key} 非法：${raw}（允许值：ndjson、c7，fail-closed，不降级启动）`);
 }
 
 function parseAgent(raw: unknown, index: number): AgentSpec {
@@ -157,6 +166,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
       internalToken: required(env, 'PLATFORM_INTERNAL_TOKEN'),
       c7Token: required(env, 'C7_INTERNAL_TOKEN'),
       c7OrgId: read(env, 'C7_ORG_ID') ?? bus.orgId,
+      outboundMode: parseOutboundMode(env, 'OUTBOUND_MODE'),
     },
     pg: {
       url: required(env, 'GW_PG_URL'),
@@ -195,7 +205,11 @@ export function describeConfig(config: GatewayConfig): Record<string, unknown> {
     matrix: { homeserverUrl: config.matrix.homeserverUrl, serverName: config.matrix.serverName },
     http: config.http,
     bus: config.bus,
-    platform: { baseUrl: config.platform.baseUrl, c7OrgId: config.platform.c7OrgId },
+    platform: {
+      baseUrl: config.platform.baseUrl,
+      outboundMode: config.platform.outboundMode,
+      c7OrgId: config.platform.c7OrgId,
+    },
     agents: config.agents.map((a) => ({ id: a.id, localpart: a.localpart, preset: a.preset || '(unset)' })),
   };
 }
