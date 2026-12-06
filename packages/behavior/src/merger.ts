@@ -212,6 +212,22 @@ export class Merger {
     const key = this.keyOf(orgId, senderId);
     const bucket = this.buckets.get(key);
     if (!bucket) return false;
+    return this.dropFromBucket(key, bucket, messageId);
+  }
+
+  /**
+   * 按 message_id 撤回，不要求调用方知道 bucket（Matrix 撤回事件只带被撤消息 id）。
+   * 只影响仍在缓冲里的消息；已 flush 的返回 false。
+   */
+  removeMessage(orgId: string, messageId: string): boolean {
+    for (const [key, bucket] of this.buckets) {
+      if (bucket.orgId !== orgId) continue;
+      if (this.dropFromBucket(key, bucket, messageId)) return true;
+    }
+    return false;
+  }
+
+  private dropFromBucket(key: string, bucket: Bucket, messageId: string): boolean {
     const idx = bucket.messages.findIndex((m) => m.messageId === messageId);
     if (idx < 0) return false;
     bucket.messages.splice(idx, 1);

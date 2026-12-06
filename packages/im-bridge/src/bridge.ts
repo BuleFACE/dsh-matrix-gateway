@@ -51,6 +51,14 @@ export class ImBridge {
       await this.deps.onExpired?.(envelope);
       return 'expired';
     }
+
+    // 至少一次投递：成功跑完才写收据；重投时先查，避免同一轮执行两次（判据 9）
+    const runKey = `run:${envelope.eventId}`;
+    if (await this.deps.store.hasProcessed(runKey)) {
+      this.deps.log?.('该消息已执行过，跳过重投', { eventId: envelope.eventId });
+      return 'skipped';
+    }
+
     if (!envelope.text.trim()) return 'skipped';
 
     const agentId = envelope.subjectRef.replace(/^agent:/, '');
@@ -108,6 +116,17 @@ export class ImBridge {
       if (err instanceof SessionBusyError) return 'busy';
       await this.deps.onError?.(envelope, err instanceof Error ? err : new Error(String(err)));
       throw err;
+    }
+
+    // 平台执行已成功：落收据，之后 NATS 重投同一信封会直接跳过
+    try {
+      await this.deps.store.markProcessed({
+        eventId: runKey,
+        roomId: envelope.matrix.roomId,
+        senderMxid: envelope.matrix.senderMxid,
+      });
+    } catch (err) {
+      this.deps.log?.('写 run 收据失败，重投可能重复执行', { eventId: envelope.eventId, error: (err as Error).message });
     }
 
     await this.deps.onRun?.(envelope, events);

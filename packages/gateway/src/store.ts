@@ -27,6 +27,8 @@ export interface AuditEntry {
 export interface Store {
   /** 返回 true 表示首次见到；false 表示重复投递。 */
   markProcessed(input: { eventId: string; roomId: string; senderMxid: string }): Promise<boolean>;
+  /** 只查不写，用于"先检查后执行"的幂等（例如 im-bridge 的 run 收据）。 */
+  hasProcessed(eventId: string): Promise<boolean>;
   getSession(mapKey: string): Promise<SessionRow | null>;
   putSession(row: SessionRow): Promise<void>;
   getCursor(sessionId: string): Promise<number>;
@@ -60,6 +62,9 @@ export function createMemoryStore(): Store {
       if (processed.has(eventId)) return false;
       processed.add(eventId);
       return true;
+    },
+    async hasProcessed(eventId) {
+      return processed.has(eventId);
     },
     async getSession(mapKey) {
       return sessions.get(mapKey) ?? null;
@@ -104,6 +109,11 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
          RETURNING event_id`,
         [eventId, roomId, senderMxid],
       );
+      return (res.rowCount ?? 0) > 0;
+    },
+
+    async hasProcessed(eventId) {
+      const res = await pool.query(`SELECT 1 FROM ${schema}.processed_events WHERE event_id = $1`, [eventId]);
       return (res.rowCount ?? 0) > 0;
     },
 

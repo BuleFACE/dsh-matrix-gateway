@@ -86,6 +86,12 @@ export class GatewayApp {
     const agent = this.agentForRoom(event.room_id);
     if (!agent) return;
 
+    // 撤回：把还没 flush 的消息从缓冲拿掉；已发出的不动（契约 §6）
+    if (event.type === 'm.room.redaction') {
+      await this.handleRecall(event, agent);
+      return;
+    }
+
     const content = event.content ?? {};
     const relates = content['m.relates_to'];
     const threadRoot =
@@ -144,6 +150,29 @@ export class GatewayApp {
       text: body,
       receivedAt: this.clock.now(),
     });
+  }
+
+  /** 撤回事件：content.redacts 是被撤消息的 event_id。 */
+  private async handleRecall(event: MatrixEvent, agent: AgentSpec): Promise<void> {
+    const content = event.content ?? {};
+    const redacts = content['redacts'];
+    const target = typeof redacts === 'string' ? redacts : '';
+    if (!target) {
+      this.deps.log?.('撤回事件缺 redacts', { eventId: event.event_id });
+      return;
+    }
+    const removed = this.merger.removeMessage(this.deps.config.bus.orgId, target);
+    this.deps.log?.('消息撤回', { target, removed });
+    await this.audit({
+      traceId: event.event_id,
+      matrixEvent: event.event_id,
+      agentId: agent.id,
+      roomId: event.room_id,
+      senderMxid: event.sender,
+      action: removed ? 'message.recalled' : 'message.recall_missed',
+      detail: { redactedEventId: target },
+    });
+    if (removed) this.deps.metrics?.inc('gateway_messages_recalled_total');
   }
 
   private async onTurn(turn: MergedTurn): Promise<void> {
