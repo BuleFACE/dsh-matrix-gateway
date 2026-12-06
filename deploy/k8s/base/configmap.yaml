@@ -31,6 +31,8 @@ data:
   # ---- 平台 ----
   PLATFORM_URL: "http://platform-core.dsh.svc.cluster.local:3100"
   C7_ORG_ID: "corp"
+  # 出站模式：c7 切 C7 catch-up 投递；ndjson 为回滚路径（默认值，回滚即用 ndjson）
+  OUTBOUND_MODE: "ndjson"
 
   # ---- 存储 ----
   GW_PG_SCHEMA: "matrix_gw"

@@ -8,6 +8,7 @@ import {
 } from '@dsh-matrix/gateway';
 import { createCryptoRng } from '@dsh-matrix/behavior';
 import { BridgeRunner } from './index.js';
+import { createC7OutboundAdapter } from './c7-outbound.js';
 
 /**
  * im-bridge 独立进程装配。
@@ -29,6 +30,21 @@ export async function startBridge(env: NodeJS.ProcessEnv = process.env): Promise
   });
   const pipeline = new OutboundPipeline({ sender, rng: createCryptoRng(), log });
 
+  // 出站模式：ndjson 是回滚生命线，c7 的所有构造必须留在 c7 分支内，
+  // ndjson 路径不构造客户端、不发起任何网络请求。
+  const mode = config.platform.outboundMode;
+  log('出站模式', { mode });
+  const c7Outbound =
+    mode === 'c7'
+      ? createC7OutboundAdapter({
+          baseUrl: config.platform.baseUrl,
+          token: config.platform.c7Token,
+          store,
+          pipeline,
+          log,
+        })
+      : undefined;
+
   const runner = new BridgeRunner({
     natsUrl: config.bus.natsUrl,
     stream: env['GW_NATS_STREAM'] ?? 'ORG_EVENTS',
@@ -39,6 +55,8 @@ export async function startBridge(env: NodeJS.ProcessEnv = process.env): Promise
     ackWaitMs: Number(env['GW_BRIDGE_ACK_WAIT_MS'] ?? 600_000),
     maxDeliver: Number(env['GW_BRIDGE_MAX_DELIVER'] ?? 5),
     store,
+    mode,
+    ...(c7Outbound ? { c7Outbound } : {}),
     cancelPending: (sessionId: string) => {
       if (pipeline.cancelWait(sessionId)) log('撤销挂起追问', { sessionId });
     },
