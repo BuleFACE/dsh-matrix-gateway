@@ -116,6 +116,22 @@ export class ImBridge {
       sessionId = known.sessionId;
     }
 
+    const ctx = { mapKey, agentId, roomId, threadRoot };
+
+    // c7 基线必须早于 turn：turn 之后 AG-UI 投影已含本轮事件，
+    // 此时读快照会把基线游标抬到本轮末尾，catchUp 反而跳过本轮回复。
+    if (this.deps.mode === 'c7') {
+      try {
+        sessionId = await this.prepareC7Baseline(envelope, sessionId, ctx);
+      } catch (err) {
+        this.deps.log?.('c7 出站失败，游标留待下轮补齐', {
+          sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return 'ok';
+      }
+    }
+
     this.deps.cancelPending?.(sessionId);
 
     const runTurn = async (sid: string): Promise<Record<string, unknown>[]> => {
@@ -139,6 +155,10 @@ export class ImBridge {
         });
         sessionId = reopened.sessionId;
         await this.deps.store.putSession({ mapKey, sessionId, agentId, roomId, threadRoot, userId: envelope.userId });
+        if (this.deps.mode === 'c7') {
+          // 重开后先落基线再重试 turn。
+          sessionId = await this.prepareC7Baseline(envelope, sessionId, ctx);
+        }
         events = await runTurn(sessionId);
       }
     } catch (err) {
@@ -160,7 +180,7 @@ export class ImBridge {
 
     if (this.deps.mode === 'c7') {
       try {
-        await this.dispatchC7(envelope, sessionId, { mapKey, agentId, roomId, threadRoot });
+        await this.deps.c7Outbound!.catchUp(envelope, sessionId);
       } catch (err) {
         this.deps.log?.('c7 出站失败，游标留待下轮补齐', {
           sessionId,
@@ -175,22 +195,22 @@ export class ImBridge {
   }
 
   /**
-   * c7 出站：基线 → catchUp。会话在平台侧不存在（404）时按既有路子重开一次会话，
-   * 清掉旧会话累积状态后再跑一轮；第二轮仍失败则把错误交回上层记日志，不抛。
+   * c7 基线（turn 之前）：落快照基线。会话在平台侧不存在（404）时按既有路子
+   * 重开一次会话，清掉旧会话累积状态后再落基线；返回当前会话 id。
+   * 其它基线错误原样抛出，由调用方记日志 / 走错误回执。
    */
-  private async dispatchC7(
+  private async prepareC7Baseline(
     envelope: InboundEnvelope,
     sessionId: string,
     ctx: { mapKey: string; agentId: string; roomId: string; threadRoot: string },
-  ): Promise<void> {
+  ): Promise<string> {
     const c7 = this.deps.c7Outbound;
     if (!c7) throw new Error('c7 模式必须注入 c7Outbound');
 
     let sid = sessionId;
     try {
       await c7.ensureBaseline(sid);
-      await c7.catchUp(envelope, sid);
-      return;
+      return sid;
     } catch (err) {
       if (!(err instanceof C7SessionMissingError)) throw err;
       this.deps.log?.('c7 会话在平台侧不存在，重开重试一次', {
@@ -213,7 +233,7 @@ export class ImBridge {
       });
       c7.reset(sessionId);
       await c7.ensureBaseline(sid);
-      await c7.catchUp(envelope, sid);
+      return sid;
     }
   }
 }
