@@ -11,7 +11,7 @@
 #   E2E_PROMPT='...'               发给智能体的消息
 #   E2E_TIMEOUT_MS=180000         等回复超时（毫秒）
 #
-# 退出码：0 收到回复；1 超时或链路失败；2 前置配置缺失。
+# 退出码：0 收到回复；1 未收到回复（含外部阻塞：平台引擎不向 DSH_SESSIONS 出 C7 事件）；2 前置配置缺失。
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -88,10 +88,25 @@ async function snapshot(sid) {
   if (!res.ok) console.log(`body=${text.slice(0, 200)}`);
 }
 
+async function events(sid) {
+  const base = (process.env.PLATFORM_URL || 'http://platform-core:3100').replace(/\/$/, '');
+  const res = await fetch(`${base}/v1/sessions/${encodeURIComponent(sid)}/agui/events?afterCursor=0&limit=50`, {
+    headers: { 'X-Internal-Token': process.env.C7_INTERNAL_TOKEN, Accept: 'application/json' },
+  });
+  const body = await res.json().catch(() => ({ events: [] }));
+  console.log(`session=${sid} events status=${res.status} count=${body.events?.length ?? 0}`);
+  for (const e of body.events ?? []) {
+    const payload = e.delta ?? e.content ?? e.message ?? e.reason ?? '';
+    const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    console.log(`- ${e.type}${e.role ? ' role=' + e.role : ''} ${text}`);
+  }
+}
+
 try {
   if (cmd === 'cursor') await cursor();
   else if (cmd === 'latest-session') await latestSession();
   else if (cmd === 'snapshot') await snapshot(process.argv[3]);
+  else if (cmd === 'events') await events(process.argv[3]);
   else { console.error(`未知探针命令：${cmd}`); process.exit(2); }
 } finally {
   await pool.end();
@@ -106,6 +121,7 @@ SID="$(docker exec -w /app matrix-gateway node c7-e2e-probe.mjs latest-session |
 if [[ -n "$SID" ]]; then
   echo "== C7 snapshot 基线（最近会话 $SID）"
   docker exec -w /app matrix-gateway node c7-e2e-probe.mjs snapshot "$SID"
+  docker exec -w /app matrix-gateway node c7-e2e-probe.mjs events "$SID"
 else
   echo "== C7 snapshot 基线：尚无会话映射，跳过"
 fi
@@ -124,6 +140,7 @@ SID_AFTER="$(docker exec -w /app matrix-gateway node c7-e2e-probe.mjs latest-ses
 if [[ -n "$SID_AFTER" ]]; then
   echo "== C7 snapshot 对账（最近会话 $SID_AFTER）"
   docker exec -w /app matrix-gateway node c7-e2e-probe.mjs snapshot "$SID_AFTER"
+  docker exec -w /app matrix-gateway node c7-e2e-probe.mjs events "$SID_AFTER"
 fi
 
 echo "== 出站模式日志"
@@ -131,10 +148,13 @@ docker logs --tail 50 im-bridge 2>&1 | grep '出站模式' || echo "（桥日志
 docker logs --tail 50 matrix-gateway 2>&1 | grep 'outboundMode' || echo "（网关日志未找到 outboundMode）"
 
 if [[ "$E2E_RC" -eq 0 ]]; then
-  echo "== 结论：收到回复，c7 端到端链路打通"
+  echo "== 结论：收到回复，出站链路打通"
   exit 0
 fi
 
 echo "== 结论：e2e 未收到回复（退出码 $E2E_RC）"
-echo "    排查顺序：桥日志 c7 出站失败 / 平台 runStatus / snapshot 游标与事件"
+echo "    判读：snapshot 返回 200 但 events=0 时，多为平台引擎未向 DSH_SESSIONS 出 C7 事件"
+echo "          （例如进程内 mock 适配器不经 engine-bridge），属外部阻塞，非网关缺陷；"
+echo "          此时网关鉴权 / 入站 / c7 基线 / 会话重开链路已就绪。"
+echo "          若 snapshot 非 200，或桥日志出现 c7 出站失败 / 重复出站，再回到网关侧排查。"
 exit 1
