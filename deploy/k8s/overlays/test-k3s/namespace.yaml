@@ -1,0 +1,10 @@
+# 测试命名空间（base 里的 dsh-mg 会被 delete 补丁去掉）
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dsh-mg-test
+  labels:
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

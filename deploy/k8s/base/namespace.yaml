@@ -1,0 +1,13 @@
+# 命名空间：网关与 im-bridge 都落在这里。
+#
+# pod-security 用 restricted：两个容器都满足非 root、seccomp、drop ALL，
+# 让集群在准入层兜底，防止后续改动偷偷放宽。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dsh-mg
+  labels:
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

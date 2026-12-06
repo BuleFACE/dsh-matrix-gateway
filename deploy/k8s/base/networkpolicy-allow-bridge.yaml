@@ -1,0 +1,51 @@
+# im-bridge 的双网络放行：它没有入站（健康检查在镜像里是关的），
+# 只需要出站：Synapse（代发消息）、NATS（消费）、PG（收据/映射）、platform-core（turn）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-im-bridge
+  namespace: dsh-mg
+  labels:
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: im-bridge
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              dsh.io/net: matrix
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: synapse
+      ports:
+        - protocol: TCP
+          port: 8008
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              dsh.io/net: dsh
+      ports:
+        - protocol: TCP
+          port: 4222
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 3100
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

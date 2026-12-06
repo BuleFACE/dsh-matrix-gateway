@@ -1,0 +1,35 @@
+# 测试机叠加：放行从宿主机访问 NodePort；出站整体放开。
+#
+# 为什么出站不按 ipBlock 收窄：现场 k3s（kube-router）实测，
+# 出站 ipBlock 对“节点自身 IP”不生效（策略里写了 192.168.66.10/32，Pod 仍然 ECONNREFUSED；
+# 换成空规则后立刻可达）。测试机的 NATS/PG/platform/Synapse 都跑在宿主机 docker 里，
+# 只能这么放。生产清单用的是 namespaceSelector，不依赖 ipBlock。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-host-dependencies
+  namespace: dsh-mg-test
+  labels:
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - matrix-gateway
+          - im-bridge
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 192.168.66.0/24
+      ports:
+        - protocol: TCP
+          port: 9000
+        - protocol: TCP
+          port: 9001
+  egress:
+    - {}

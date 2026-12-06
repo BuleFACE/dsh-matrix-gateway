@@ -1,0 +1,11 @@
+# 测试机上的依赖服务都在宿主机 docker 里，没有集群内 DNS。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: dsh-mg
+  name: dsh-mg-config
+data:
+  MATRIX_HS_URL: "http://192.168.66.10:8008"
+  MATRIX_SERVER_NAME: "192.168.66.10"
+  NATS_URL: "nats://192.168.66.10:4222"
+  PLATFORM_URL: "http://192.168.66.10:3100"

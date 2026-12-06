@@ -1,0 +1,114 @@
+# 网关：Synapse AppService 的 HTTP 入口 + 出站投递 + 审计。
+#
+# 为什么单副本：合并窗、等待定时器、出站调度都在进程内存里，
+# 多副本会各自开窗、各自计时。要横向扩，得先把这些状态外置（B32 之后再说）。
+# 因此用 Recreate，保证升级时不会两个进程同时吃 AS 事务。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matrix-gateway
+  namespace: dsh-mg
+  labels:
+    app.kubernetes.io/name: matrix-gateway
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: matrix-gateway
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: matrix-gateway
+        app.kubernetes.io/component: gateway
+        app.kubernetes.io/part-of: dsh-matrix-gateway
+      annotations:
+        # 说明性注解：这个 Pod 同时需要 matrix 与 dsh 两个网络的放行
+        dsh.io/networks: "matrix,dsh"
+    spec:
+      serviceAccountName: dsh-mg
+      automountServiceAccountToken: false
+      # 内网 Harbor 需要拉取凭据；没有就删掉这一段或用 kustomize 补丁去掉
+      imagePullSecrets:
+        - name: dsh-harbor
+      # 麒麟/鲲鹏集群只有 arm64 节点；显式钉住，防止被调度到 x86 混部节点
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: gateway
+          image: harbor.dsh.local/dsh/dsh-matrix-gateway:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 9000
+              protocol: TCP
+            - name: metrics
+              containerPort: 9001
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: dsh-mg-config
+            - secretRef:
+                name: dsh-mg-secrets
+          # 用 exec 探针而不是 httpGet：默认拒绝的 NetworkPolicy 下，
+          # kubelet 探针的源地址是节点 IP，httpGet 会被拦；容器内自检不受影响。
+          startupProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - "fetch('http://127.0.0.1:9000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 24
+          readinessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - "fetch('http://127.0.0.1:9000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - "fetch('http://127.0.0.1:9000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

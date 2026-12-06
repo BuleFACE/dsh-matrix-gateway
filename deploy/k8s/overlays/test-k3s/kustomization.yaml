@@ -1,0 +1,38 @@
+# 本地 k3s（amd64）验证用叠加层：只用来证明清单能在真集群落下去。
+#
+# 与生产的差异：
+#   1. 命名空间换成 dsh-mg-test，避免碰到生产；
+#   2. 节点架构改 amd64，镜像用本地导入的 dsh-matrix-gateway:dev；
+#   3. 依赖服务在宿主机 docker 里，走 192.168.66.10 的已发布端口；
+#   4. 开一个 NodePort 30900 方便从宿主机 curl；
+#   5. im-bridge 缩到 0——durable consumer 同时起两个会抢消息。
+#
+# 用完即删：kubectl delete -k deploy/k8s/overlays/test-k3s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dsh-mg-test
+
+resources:
+  - ../../base
+  - namespace.yaml
+  - networkpolicy-allow-host.yaml
+  - service-nodeport.yaml
+
+patches:
+  - path: patch-delete-prod-namespace.yaml
+  - path: patch-configmap.yaml
+  - path: patch-gateway.yaml
+  - path: patch-bridge.yaml
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: matrix-gateway
+    path: patch-gateway-remove-pullsecret.yaml
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: im-bridge
+    path: patch-bridge-remove-pullsecret.yaml

@@ -1,0 +1,78 @@
+# 网关的双网络放行：
+#   matrix 网：只允许 Synapse 把 AS 事务推进来（9000），出站只允许回 Synapse（8008，媒体/发送）
+#   dsh 网：出站只允许 NATS(4222)、PostgreSQL(5432)、platform-core(3100)
+#   DNS：只允许 kube-system 的 CoreDNS
+#
+# 前置：给承载 Synapse 的命名空间打 dsh.io/net=matrix，
+#       给承载 NATS/PG/platform-core 的命名空间打 dsh.io/net=dsh。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-matrix-gateway
+  namespace: dsh-mg
+  labels:
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: matrix-gateway
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Synapse → 网关的 AS 事务入口
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              dsh.io/net: matrix
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: synapse
+      ports:
+        - protocol: TCP
+          port: 9000
+    # Prometheus 抓指标（命名空间打 dsh.io/monitoring=true 才放行）
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              dsh.io/monitoring: "true"
+      ports:
+        - protocol: TCP
+          port: 9001
+  egress:
+    # 回 Synapse：发消息、传媒体、拉头像
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              dsh.io/net: matrix
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: synapse
+      ports:
+        - protocol: TCP
+          port: 8008
+    # DSH 侧：NATS / PostgreSQL / platform-core
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              dsh.io/net: dsh
+      ports:
+        - protocol: TCP
+          port: 4222
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 3100
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

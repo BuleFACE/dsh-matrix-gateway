@@ -1,0 +1,41 @@
+# 非敏感配置。密钥一律走 Secret（见 secret.example.yaml）。
+#
+# 带 “占位” 的项必须按现场改：Synapse 的 DNS、server_name、PG schema 等。
+# 这里的 URL 都是集群内 Service DNS，跨命名空间时形如 <svc>.<ns>.svc.cluster.local。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dsh-mg-config
+  namespace: dsh-mg
+  labels:
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+data:
+  # ---- Matrix ----
+  MATRIX_HS_URL: "http://synapse.matrix.svc.cluster.local:8008"
+  # 占位：必须与 Synapse 的 server_name 完全一致
+  MATRIX_SERVER_NAME: "matrix.example.internal"
+  MATRIX_SENDER_LOCALPART: "dsh-gateway"
+
+  # ---- 网关 HTTP ----
+  GATEWAY_HOST: "0.0.0.0"
+  GATEWAY_PORT: "9000"
+  GW_METRICS_PORT: "9001"
+
+  # ---- 事件总线 ----
+  DSH_EVENT_PREFIX: "dsh.org"
+  DSH_ORG_ID: "corp"
+  INBOUND_TTL_SECONDS: "300"
+  NATS_URL: "nats://nats.dsh.svc.cluster.local:4222"
+  GW_NATS_STREAM: "ORG_EVENTS"
+
+  # ---- 平台 ----
+  PLATFORM_URL: "http://platform-core.dsh.svc.cluster.local:3100"
+  C7_ORG_ID: "corp"
+
+  # ---- 存储 ----
+  GW_PG_SCHEMA: "matrix_gw"
+
+  # ---- im-bridge ----
+  GW_BRIDGE_DURABLE: "dsh-im-bridge"
+  GW_BRIDGE_ACK_WAIT_MS: "600000"
+  GW_BRIDGE_MAX_DELIVER: "5"

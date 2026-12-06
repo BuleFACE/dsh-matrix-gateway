@@ -1,0 +1,6 @@
+# 删掉 base 的生产命名空间，只留 dsh-mg-test
+$patch: delete
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dsh-mg

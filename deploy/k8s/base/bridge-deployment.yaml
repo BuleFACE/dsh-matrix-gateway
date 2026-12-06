@@ -1,0 +1,78 @@
+# im-bridge：消费 NATS 信封、调 platform turn 接口。
+#
+# 单副本 + durable consumer：多副本会分担同一条流，但每条信封只能被执行一次，
+# 靠 durable + 收据保证；即使扩副本，也不要把 GW_BRIDGE_DURABLE 改成随机值。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: im-bridge
+  namespace: dsh-mg
+  labels:
+    app.kubernetes.io/name: im-bridge
+    app.kubernetes.io/component: bridge
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: im-bridge
+      app.kubernetes.io/component: bridge
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: im-bridge
+        app.kubernetes.io/component: bridge
+        app.kubernetes.io/part-of: dsh-matrix-gateway
+      annotations:
+        dsh.io/networks: "matrix,dsh"
+    spec:
+      serviceAccountName: dsh-mg
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: dsh-harbor
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: im-bridge
+          image: harbor.dsh.local/dsh/dsh-matrix-gateway:0.1.0
+          imagePullPolicy: IfNotPresent
+          # 同一个镜像，靠 command 切成桥进程
+          command:
+            - node
+            - packages/im-bridge/dist/main.js
+          envFrom:
+            - configMapRef:
+                name: dsh-mg-config
+            - secretRef:
+                name: dsh-mg-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: dsh-mg
+  name: im-bridge
+spec:
+  # 测试机上 docker 里已经有一个 im-bridge 在消费同一个 durable，别再起第二个
+  replicas: 0
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+        - name: im-bridge
+          image: dsh-matrix-gateway:dev
+          imagePullPolicy: Never

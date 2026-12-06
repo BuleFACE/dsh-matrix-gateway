@@ -1,0 +1,25 @@
+# Synapse 的 AppService 注册里，url 指向这个 Service：
+#   http://matrix-gateway.dsh-mg.svc.cluster.local:9000
+# 同命名空间可简写 http://matrix-gateway:9000。
+apiVersion: v1
+kind: Service
+metadata:
+  name: matrix-gateway
+  namespace: dsh-mg
+  labels:
+    app.kubernetes.io/name: matrix-gateway
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: matrix-gateway
+    app.kubernetes.io/component: gateway
+  ports:
+    - name: http
+      port: 9000
+      targetPort: http
+      protocol: TCP
+    - name: metrics
+      port: 9001
+      targetPort: metrics
+      protocol: TCP

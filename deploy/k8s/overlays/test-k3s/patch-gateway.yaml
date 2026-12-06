@@ -1,0 +1,14 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: dsh-mg
+  name: matrix-gateway
+spec:
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+        - name: gateway
+          image: dsh-matrix-gateway:dev
+          imagePullPolicy: Never

@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 生产基线：麒麟 V10 + k3s（ARM64）。
+# 部署：
+#   kubectl apply -k deploy/k8s/base
+#
+# 注意：secret.example.yaml 不在资源列表里——真实 Secret 用 kubectl 现场创建。
+namespace: dsh-mg
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - configmap.yaml
+  - gateway-deployment.yaml
+  - gateway-service.yaml
+  - bridge-deployment.yaml
+  - networkpolicy-default-deny.yaml
+  - networkpolicy-allow-gateway.yaml
+  - networkpolicy-allow-bridge.yaml

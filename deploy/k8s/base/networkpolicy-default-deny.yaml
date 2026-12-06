@@ -1,0 +1,17 @@
+# 默认全拒：本命名空间所有 Pod 的入站、出站都先关掉。
+# 下面两个 NetworkPolicy 只放行网关/桥真正需要的路径。
+#
+# 注意：k3s 自带 kube-router 的 NetworkPolicy 控制器，能生效；
+# 若换成不实现 NetworkPolicy 的 CNI（如裸 flannel），这里只是声明，不会真正拦截。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: dsh-mg
+  labels:
+    app.kubernetes.io/part-of: dsh-matrix-gateway
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
