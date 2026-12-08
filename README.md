@@ -90,7 +90,7 @@ npm test
 | `MATRIX_HS_URL` | 网关/桥访问 Synapse 的地址 |
 | `MATRIX_AS_TOKEN` / `MATRIX_HS_TOKEN` | AppService 双向令牌 |
 | `PLATFORM_URL` / `PLATFORM_INTERNAL_TOKEN` | platform-core 地址与内部令牌 |
-| `C7_INTERNAL_TOKEN` | C7 独立令牌；不填 `c7` 模式起不来 |
+| `C7_INTERNAL_TOKEN` | C7 独立令牌；当前配置必填，缺失会 fail-closed 启动失败 |
 | `OUTBOUND_MODE` | `ndjson`（默认）或 `c7` |
 | `GW_PG_URL` | 网关自己的 PostgreSQL schema |
 | `NATS_URL` | NATS 地址，默认 `nats://nats:4222` |
