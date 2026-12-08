@@ -115,6 +115,7 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 - **未取得项**：c7 正向（收到回复 + 游标前进 + 重启不重复）未取得。根因：平台侧 `platform-core` 现为进程内 `mock` 适配器，不经 `engine-bridge` → NATS `DSH_SESSIONS` 无事件 → C7 投影恒空（`events count=0`）；mock 回复走真实入站路径可收到 Matrix 文本，但不进 C7 投影。
 - **跟踪**：GitHub issue #59（`[MG-06-I10]`）。解除条件：平台侧接一个经 `engine-bridge` 出事件的引擎（内网千问或桥接型 mock profile），或经同意的 fixture 事件；再接 c7 正向验收。
 - **证据指针**：PR #51–#58、#60；issue #43–#49、#57、#59；现场备份 `~/dsh-b30/deploy/compose/docker-compose.yml.bak-mg-dshbridge`；现场状态 adapter=mock、出站模式 ndjson。
+- **fixture 补充验收（2026-12-08）**：投合成 canonical 事件（只投专用会话、只追加、平台保持 mock）后，`snapshot → catchUp → 投递` 整链真机跑通——`mock-25` 单 run（seq 0–4）投影 7 条 AG-UI、`canonicalSequence=4`/`resyncRequired=false`、游标 0→7、Matrix 回执 `C7ONE-565-R1`；`mock-21` 六 run（seq 0–29）投影 42 条、游标 3→42（turn 内只到 3，下一轮补齐到 42，符合设计）。**口径不变：代码收口、真机正向待平台引擎，MG-06 不标 DONE，#59 继续挂。** 两条观察已入 `docs/07` §6.1：①平台 mock store 要求本会话首条 canonical `sequence=0`（从 1 起编号永久 `catch-up 未补齐`）；②同页多 run 的 txnId 冲突只落首条，桥重启后积压补齐会命中，建议另立单。事件区间：NATS `DSH_SESSIONS` stream seq 223–317（95 条，保留未删，仅 `dsh.session.mock-*.event`）；跑完已恢复 `OUTBOUND_MODE=ndjson` 并清掉 fixture 会话行。
 
 
 
