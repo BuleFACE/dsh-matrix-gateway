@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { bodyMentionsLocalpart } from './routing.js';
 
 /**
  * 触发判定：只回答"这条事件要不要交给智能体"，不做语义判断。
@@ -33,6 +34,10 @@ export type TriggerDecision =
 /** 本 AS 命名空间内的用户；任何 @dsh-* 发言都不应再触发智能体。 */
 const OWN_NAMESPACE = /^@dsh-[^:]*:/;
 
+export function isOwnNamespaceSender(senderMxid: string): boolean {
+  return OWN_NAMESPACE.test(senderMxid);
+}
+
 function mentionsAgent(content: Record<string, unknown>, agentMxid: string): boolean {
   const mentions = content['m.mentions'];
   if (!mentions || typeof mentions !== 'object') return false;
@@ -42,7 +47,7 @@ function mentionsAgent(content: Record<string, unknown>, agentMxid: string): boo
 
 export function evaluateTrigger(input: TriggerInput): TriggerDecision {
   if (input.type !== 'm.room.message') return { hit: false, reason: 'not_message' };
-  if (OWN_NAMESPACE.test(input.senderMxid)) return { hit: false, reason: 'self' };
+  if (isOwnNamespaceSender(input.senderMxid)) return { hit: false, reason: 'self' };
   if (input.alreadyProcessed) return { hit: false, reason: 'duplicate' };
 
   const relates = input.content['m.relates_to'];
@@ -61,7 +66,7 @@ export function evaluateTrigger(input: TriggerInput): TriggerDecision {
   if (mentionsAgent(input.content, input.agentMxid)) return { hit: true, reason: 'mention' };
 
   const body = typeof input.content['body'] === 'string' ? input.content['body'] : '';
-  if (body.includes(`@${input.agentLocalpart}`)) return { hit: true, reason: 'mention' };
+  if (bodyMentionsLocalpart(body, input.agentLocalpart)) return { hit: true, reason: 'mention' };
 
   return { hit: false, reason: 'no_mention' };
 }

@@ -119,6 +119,18 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 
 
 
+## MG-07 · 多智能体路由 + AppService 身份注册（2026-12-10）
+
+- **状态**：代码、单测、测试机真机业务验收通过；ARM64 镜像已推 ACR；PR #63 已创建（待合并）。
+- **分支**：`batch/mg-07`，基于 `batch/mg-06` / `9126968`；PR #63 → `batch/mg-06`；台账与回执随 PR 入仓。
+- **根因**：`app.ts:58` 改前 `agentForRoom` 在 `rooms: []` 时无条件回落 `agents[0]`，随后只用 pilot 的 mxid 比对 `m.mentions`，`@dsh-coder`/`@dsh-ops` 必判 `no_mention`；合并桶又缺 agentId。`identity.ts` register 缺 `type: m.login.application_service`（400）、profile 缺 `?user_id=`（403）、profile 失败只 warn、启动不调 `ensureUser`，`identity_map` 长期 0 行。
+- **改动**：新增 `routing.ts`（mention 精确 mxid → body `@localpart` 词边界 → 私聊唯一 `@dsh-*` 成员 → 配置首个回落）；多命中按 `GW_AGENTS` 顺序取首个并写 `agent.route.multi_mention_ignored`；合并桶加 agentId；自激过滤前移；`room.ts` 暴露 `joined_members`；`identity.ts` 补 register type/409 幂等/profile `user_id`/fail-closed/`ensureConfiguredIdentities`；`store.ts`+`schema.sql` 落 `identity_map.agent_id`；bootstrap 启动供给；release.yml 改 QEMU+Buildx 双架构；新增 `lint`（strict tsc，不引入 ESLint）。
+- **测试**：`npm run typecheck`、`npm run lint`、`npm test -- --exclude '.work/**'` 全绿（29 files / 308 tests）。
+- **真机验收（测试机 192.168.66.10，真实 Synapse + mock 平台）**：三 agent 同群分别 @ 三个都回，session_map 三行不同 session（`mock-25/27/29`）；私聊 @dsh-coder 只有 coder 回（`mock-31`），pilot 不回；单消息双 @ 只 pilot 回（`mock-33`），审计 `agent.route.multi_mention_ignored` 记录 ignored `["dsh-coder"]`；重启网关无 400/403，identity_map 仍 3 行。原始输出见 `docs/08-MG-07-路由与身份修复回执.md`。
+- **ARM64 镜像**：`dsh-agent/dsh-matrix-gateway-test:mg07-arm64-1`，digest `sha256:0577739b0c30bb55b38978f834e0b83d73c3be2376ca960f841dc0d193267580`，架构 `arm64/linux`；buildx 首次带 attestation 被 ACR 拒绝，补 `--provenance=false --sbom=false` 后成功，release.yml 已同步。
+- **未覆盖**：ARM64 集群 `8.130.172.199` 因无可用 SSH/kubeconfig 未接入；真机验收在测试机 amd64 compose 完成。平台为 mock，验收路由/身份/session/audit，不代表模型质量。
+- **红线核对**：未改 im-bridge 出站、NATS subject、`OUTBOUND_MODE` 语义、GW_AGENTS schema、Matrix 协议层；未引入新依赖；`rooms: []` 仍为不限房间。
+
 ## 关键约束
 
 - preset 留空：`AgentSpec.preset === ''` 时 `openSession` 不传 `metadata`

@@ -24,6 +24,15 @@ export interface AuditEntry {
   readonly detail?: Record<string, unknown>;
 }
 
+/** identity_map 行：agentId ↔ mxid ↔ 平台 userId。 */
+export interface IdentityRow {
+  readonly mxid: string;
+  readonly agentId: string;
+  readonly dshUserId: string;
+  readonly displayName?: string;
+  readonly enabled?: boolean;
+}
+
 export interface Store {
   /** 返回 true 表示首次见到；false 表示重复投递。 */
   markProcessed(input: { eventId: string; roomId: string; senderMxid: string }): Promise<boolean>;
@@ -31,6 +40,11 @@ export interface Store {
   hasProcessed(eventId: string): Promise<boolean>;
   getSession(mapKey: string): Promise<SessionRow | null>;
   putSession(row: SessionRow): Promise<void>;
+  /** 启动供给与重启幂等：mxid 主键，agentId 唯一。 */
+  putIdentity(row: IdentityRow): Promise<void>;
+  getIdentity(mxid: string): Promise<IdentityRow | null>;
+  /** 仅内存实现提供，测试与本地排查用。 */
+  listIdentities?(): Promise<readonly IdentityRow[]>;
   getCursor(sessionId: string): Promise<number>;
   setCursor(sessionId: string, cursor: number): Promise<void>;
   writeAudit(entry: AuditEntry): Promise<void>;
@@ -55,6 +69,7 @@ export function buildSchemaSql(schema: string): string {
 export function createMemoryStore(): Store {
   const processed = new Set<string>();
   const sessions = new Map<string, SessionRow>();
+  const identities = new Map<string, IdentityRow>();
   const cursors = new Map<string, number>();
   const audit: AuditEntry[] = [];
   return {
@@ -71,6 +86,15 @@ export function createMemoryStore(): Store {
     },
     async putSession(row) {
       sessions.set(row.mapKey, row);
+    },
+    async putIdentity(row) {
+      identities.set(row.mxid, row);
+    },
+    async getIdentity(mxid) {
+      return identities.get(mxid) ?? null;
+    },
+    async listIdentities() {
+      return [...identities.values()];
     },
     async getCursor(sessionId) {
       return cursors.get(sessionId) ?? 0;
@@ -143,6 +167,36 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
            SET session_id = EXCLUDED.session_id, updated_at = now()`,
         [row.mapKey, row.sessionId, row.agentId, row.roomId, row.threadRoot, row.userId],
       );
+    },
+
+    async putIdentity(row) {
+      await pool.query(
+        `INSERT INTO ${schema}.identity_map (mxid, agent_id, dsh_user_id, display_name, enabled)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (mxid) DO UPDATE
+           SET agent_id = EXCLUDED.agent_id,
+               dsh_user_id = EXCLUDED.dsh_user_id,
+               display_name = EXCLUDED.display_name,
+               enabled = EXCLUDED.enabled`,
+        [row.mxid, row.agentId, row.dshUserId, row.displayName ?? null, row.enabled ?? true],
+      );
+    },
+
+    async getIdentity(mxid) {
+      const res = await pool.query(
+        `SELECT mxid, agent_id, dsh_user_id, display_name, enabled
+           FROM ${schema}.identity_map WHERE mxid = $1`,
+        [mxid],
+      );
+      const row = res.rows[0];
+      if (!row) return null;
+      return {
+        mxid: row.mxid,
+        agentId: row.agent_id,
+        dshUserId: row.dsh_user_id,
+        ...(row.display_name !== null ? { displayName: row.display_name } : {}),
+        enabled: row.enabled,
+      };
     },
 
     async getCursor(sessionId) {

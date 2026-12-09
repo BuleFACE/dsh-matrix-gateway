@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '镜像 tag，如 mg-01'
+        description: '镜像 tag，如 mg-07'
         required: true
       push:
         description: '是否推送到 ACR（false 只构建）'
@@ -16,7 +16,7 @@ on:
 jobs:
   image:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -28,18 +28,28 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm run typecheck
+          npm run lint
           npm test
 
-      - name: Build image
-        run: |
-          docker build -f deploy/docker/Dockerfile \
-            -t dsh-matrix-gateway:${{ inputs.tag }} .
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
 
-      - name: Push (optional)
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login ACR
         if: ${{ inputs.push }}
         run: |
           echo "${{ secrets.ACR_PASSWORD }}" | docker login "${{ secrets.ACR_REGISTRY }}" \
             -u "${{ secrets.ACR_USERNAME }}" --password-stdin
-          IMG="${{ secrets.ACR_REGISTRY }}/dsh-agent/dsh-matrix-gateway-test:${{ inputs.tag }}"
-          docker tag dsh-matrix-gateway:${{ inputs.tag }} "$IMG"
-          docker push "$IMG"
+
+      - name: Build and push (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ inputs.push }}
+          provenance: false
+          sbom: false
+          tags: ${{ secrets.ACR_REGISTRY }}/dsh-agent/dsh-matrix-gateway-test:${{ inputs.tag }}

@@ -27,6 +27,8 @@ services:
       MATRIX_SERVER_NAME: ${MATRIX_SERVER_NAME:?missing}
       MATRIX_AS_TOKEN: ${MATRIX_AS_TOKEN:?missing}
       MATRIX_HS_TOKEN: ${MATRIX_HS_TOKEN:?missing}
+      # 多智能体配置：JSON 数组；留空则网关按单 agent 默认值启动
+      GW_AGENTS: ${GW_AGENTS:-}
       GATEWAY_PORT: "9000"
       DSH_EVENT_PREFIX: dsh.org
       DSH_ORG_ID: corp

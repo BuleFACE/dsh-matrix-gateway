@@ -40,6 +40,22 @@ describe('会话映射', () => {
   });
 });
 
+describe('身份映射', () => {
+  it('按 mxid 幂等写入并保留 agentId', async () => {
+    const s = createMemoryStore();
+    const row = {
+      mxid: '@dsh-pilot:hs',
+      agentId: 'dsh-pilot',
+      dshUserId: 'im-dsh-pilot',
+      displayName: '小豆',
+    };
+    await s.putIdentity(row);
+    await s.putIdentity({ ...row, displayName: '小豆2' });
+    expect(await s.getIdentity('@dsh-pilot:hs')).toMatchObject({ agentId: 'dsh-pilot', displayName: '小豆2' });
+    expect(await s.listIdentities?.()).toHaveLength(1);
+  });
+});
+
 describe('出站游标', () => {
   it('默认 0，可自增', async () => {
     const s = createMemoryStore();
