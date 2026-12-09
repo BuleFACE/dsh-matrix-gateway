@@ -121,7 +121,7 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 
 ## MG-07 · 多智能体路由 + AppService 身份注册（2026-12-10）
 
-- **状态**：代码、单测、测试机真机业务验收通过；ARM64 镜像已推 ACR；PR #63 收口。
+- **状态**：代码、单测、测试机真机业务验收通过；ARM64 镜像已推 ACR；PR #63 已创建（待合并）。
 - **分支**：`batch/mg-07`，基于 `batch/mg-06` / `9126968`；PR #63 → `batch/mg-06`；台账与回执随 PR 入仓。
 - **根因**：`app.ts:58` 改前 `agentForRoom` 在 `rooms: []` 时无条件回落 `agents[0]`，随后只用 pilot 的 mxid 比对 `m.mentions`，`@dsh-coder`/`@dsh-ops` 必判 `no_mention`；合并桶又缺 agentId。`identity.ts` register 缺 `type: m.login.application_service`（400）、profile 缺 `?user_id=`（403）、profile 失败只 warn、启动不调 `ensureUser`，`identity_map` 长期 0 行。
 - **改动**：新增 `routing.ts`（mention 精确 mxid → body `@localpart` 词边界 → 私聊唯一 `@dsh-*` 成员 → 配置首个回落）；多命中按 `GW_AGENTS` 顺序取首个并写 `agent.route.multi_mention_ignored`；合并桶加 agentId；自激过滤前移；`room.ts` 暴露 `joined_members`；`identity.ts` 补 register type/409 幂等/profile `user_id`/fail-closed/`ensureConfiguredIdentities`；`store.ts`+`schema.sql` 落 `identity_map.agent_id`；bootstrap 启动供给；release.yml 改 QEMU+Buildx 双架构；新增 `lint`（strict tsc，不引入 ESLint）。
