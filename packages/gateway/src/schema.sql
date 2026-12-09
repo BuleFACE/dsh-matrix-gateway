@@ -21,13 +21,19 @@ CREATE TABLE IF NOT EXISTS matrix_gw.session_map (
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
 
--- 身份映射：MXID → DSH userId
+-- 身份映射：MXID ↔ DSH userId；agent_id 让多智能体重启后仍能按配置找回账号
 CREATE TABLE IF NOT EXISTS matrix_gw.identity_map (
   mxid          text PRIMARY KEY,
+  agent_id      text,
   dsh_user_id   text NOT NULL,
   display_name  text,
   enabled       boolean NOT NULL DEFAULT true
 );
+
+-- 兼容旧库：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列
+ALTER TABLE matrix_gw.identity_map ADD COLUMN IF NOT EXISTS agent_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS identity_map_agent_id_idx
+  ON matrix_gw.identity_map (agent_id) WHERE agent_id IS NOT NULL;
 
 -- C7 续传游标
 CREATE TABLE IF NOT EXISTS matrix_gw.outbound_cursor (

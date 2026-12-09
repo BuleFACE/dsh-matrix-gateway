@@ -25,6 +25,27 @@ export interface EnsuredUser {
   readonly userId: string;
 }
 
+/** identity_map 的一行；agentId 是本网关配置里的稳定标识。 */
+export interface IdentityRecord {
+  readonly mxid: string;
+  readonly agentId: string;
+  readonly dshUserId: string;
+  readonly displayName?: string;
+  readonly enabled?: boolean;
+}
+
+export interface IdentitySink {
+  putIdentity(row: IdentityRecord): Promise<void>;
+}
+
+/** 启动供给需要的最小 agent 字段；GW_AGENTS 的 AgentSpec 结构上兼容。 */
+export interface AgentIdentity {
+  readonly id: string;
+  readonly localpart: string;
+  readonly displayName: string;
+  readonly avatar?: string;
+}
+
 function mxidOf(localpart: string, serverName: string): string {
   return `@${localpart}:${serverName}`;
 }
@@ -43,25 +64,37 @@ export async function ensureUser(options: IdentityOptions, input: EnsureUserInpu
 
   const register = async (): Promise<void> => {
     const body: Record<string, unknown> = {
+      type: 'm.login.application_service',
       username: input.localpart,
       displayname: input.displayName,
       inhibit_login: true,
     };
+    let lastStatus = 0;
+    let lastText = '';
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const res = await doFetch(`${base}/_matrix/client/v3/register?kind=user`, {
-        method: 'POST',
-        headers: { ...auth, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      let res: Response;
+      try {
+        res = await doFetch(`${base}/_matrix/client/v3/register?kind=user`, {
+          method: 'POST',
+          headers: { ...auth, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        throw new Error(`register ${input.localpart} -> network ${(err as Error).message}`);
+      }
       if (res.ok) return;
-      const text = await res.text();
-      if (text.includes('M_USER_IN_USE')) return;
+      lastStatus = res.status;
+      lastText = await res.text();
+      // Synapse 对已存在的 AS 虚拟用户可能返回 409，也可能返回 400 + M_USER_IN_USE；
+      // 两者都说明用户已就绪，后续 profile PUT 会做幂等更新。
+      if (res.status === 409 || lastText.includes('M_USER_IN_USE')) return;
       if (res.status === 429 || res.status >= 500) {
         await sleep(1000 * 2 ** attempt);
         continue;
       }
-      throw new Error(`register ${input.localpart} -> ${res.status} ${text.slice(0, 200)}`);
+      throw new Error(`register ${input.localpart} -> ${res.status} ${lastText.slice(0, 200)}`);
     }
+    throw new Error(`register ${input.localpart} -> ${lastStatus} retries exhausted ${lastText.slice(0, 200)}`);
   };
 
   await register();
@@ -69,15 +102,60 @@ export async function ensureUser(options: IdentityOptions, input: EnsureUserInpu
   const profile: Array<[string, string]> = [['displayname', input.displayName]];
   if (input.avatarUrl) profile.push(['avatar_url', input.avatarUrl]);
   for (const [key, value] of profile) {
-    const res = await doFetch(`${base}/_matrix/client/v3/profile/${encodeURIComponent(mxid)}/${key}`, {
-      method: 'PUT',
-      headers: { ...auth, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ [key]: value }),
-    });
-    if (!res.ok) console.warn('[identity] 设置资料失败', mxid, key, res.status);
+    let res: Response;
+    try {
+      res = await doFetch(
+        `${base}/_matrix/client/v3/profile/${encodeURIComponent(mxid)}/${key}?user_id=${encodeURIComponent(mxid)}`,
+        {
+          method: 'PUT',
+          headers: { ...auth, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ [key]: value }),
+        },
+      );
+    } catch (err) {
+      throw new Error(`profile ${key} ${input.localpart} -> network ${(err as Error).message}`);
+    }
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`profile ${key} ${input.localpart} -> ${res.status} ${text.slice(0, 200)}`);
+    }
   }
 
   return { mxid, userId: platformUserIdOf(input.localpart) };
+}
+
+/**
+ * 启动时为 GW_AGENTS 的每个 agent 注册/更新资料并落 identity_map。
+ * 任一 agent 失败即整体失败（fail-closed），错误里带上 agent、步骤和状态码。
+ */
+export async function ensureConfiguredIdentities(
+  options: IdentityOptions,
+  agents: readonly AgentIdentity[],
+  sink: IdentitySink,
+  log?: (msg: string, meta?: Record<string, unknown>) => void,
+): Promise<void> {
+  for (const agent of agents) {
+    try {
+      log?.('身份注册开始', { agentId: agent.id, localpart: agent.localpart });
+      const user = await ensureUser(options, {
+        localpart: agent.localpart,
+        displayName: agent.displayName,
+        ...(agent.avatar ? { avatarUrl: agent.avatar } : {}),
+      });
+      await sink.putIdentity({
+        mxid: user.mxid,
+        agentId: agent.id,
+        dshUserId: user.userId,
+        displayName: agent.displayName,
+        enabled: true,
+      });
+      log?.('身份注册完成', { agentId: agent.id, mxid: user.mxid });
+    } catch (err) {
+      const message = (err as Error).message;
+      log?.('身份注册失败', { agentId: agent.id, localpart: agent.localpart, error: message });
+      throw new Error(`agent ${agent.id} 身份注册失败：${message}`);
+    }
+  }
 }
 
 /** 把虚拟用户拉进房间；已经在房里不算失败。 */

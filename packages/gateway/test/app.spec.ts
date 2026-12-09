@@ -31,11 +31,36 @@ function evt(id: string, body: string, overrides: Partial<MatrixEvent> = {}): Ma
 
 const DM: RoomFacts = { isDirect: true, agentJoined: true };
 
+const AGENTS = [
+  { id: 'dsh-pilot', localpart: 'dsh-pilot', displayName: '小豆', rooms: [] },
+  { id: 'dsh-coder', localpart: 'dsh-coder', displayName: '小码', rooms: [] },
+  { id: 'dsh-ops', localpart: 'dsh-ops', displayName: '小运', rooms: [] },
+];
+
 function directoryOf(facts: RoomFacts = DM): RoomDirectory {
   return { async facts() { return facts; } };
 }
 
-async function setup(facts: RoomFacts = DM) {
+function memberDirectory(members: readonly string[]): RoomDirectory {
+  return {
+    async facts(_roomId, agentMxid) {
+      const joined = members.includes(agentMxid);
+      return {
+        isDirect: joined && members.length === 2,
+        agentJoined: joined,
+        members,
+      };
+    },
+  };
+}
+
+const GROUP: RoomFacts = {
+  isDirect: false,
+  agentJoined: true,
+  members: ['@alice:192.168.66.10', '@dsh-pilot:192.168.66.10', '@dsh-coder:192.168.66.10', '@dsh-ops:192.168.66.10'],
+};
+
+async function setup(facts: RoomFacts = DM, agents?: unknown, directory?: RoomDirectory) {
   const clock = createFakeClock(0);
   const published: Array<{ subject: string; envelope: InboundEnvelope; msgId: string }> = [];
   const publisher: Publisher = {
@@ -48,16 +73,17 @@ async function setup(facts: RoomFacts = DM) {
     },
     async close() {},
   };
+  const store = createMemoryStore();
   const app = new GatewayApp({
-    config: loadConfig(env),
-    store: createMemoryStore(),
+    config: loadConfig(agents === undefined ? env : { ...env, GW_AGENTS: JSON.stringify(agents) }),
+    store,
     publisher,
     platform: {} as PlatformClient,
-    roomDirectory: directoryOf(facts),
+    roomDirectory: directory ?? directoryOf(facts),
     rng: createSeededRng(7),
     clock,
   });
-  return { app, clock, published };
+  return { app, clock, published, store };
 }
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
@@ -98,12 +124,13 @@ describe('入站编排', () => {
     expect(published).toHaveLength(0);
   });
 
-  it('@dsh-* 自己的消息不触发', async () => {
-    const { app, clock, published } = await setup();
+  it('@dsh-* 自己的消息不触发，且不写路由审计', async () => {
+    const { app, clock, published, store } = await setup();
     await app.handleEvent(evt('$self', '我是机器人', { sender: '@dsh-pilot:192.168.66.10' }));
     clock.advance(5000);
     await tick();
     expect(published).toHaveLength(0);
+    expect((await store.listAudit?.()) ?? []).toEqual([]);
   });
 
   it('会话键确定且可复用', async () => {
@@ -243,5 +270,126 @@ describe('入站编排', () => {
     await tick();
     expect(published).toHaveLength(0);
   });
-});
 
+  it('三 agent 同群，分别 @ 到各自 agent：各回一次且 session 不串', async () => {
+    const roomId = '!group:192.168.66.10';
+    const { app, clock, published, store } = await setup(GROUP, AGENTS, memberDirectory(GROUP.members ?? []));
+    const mention = (eventId: string, localpart: string) =>
+      app.handleEvent(
+        evt(eventId, `@${localpart} 看一下`, {
+          room_id: roomId,
+          content: {
+            msgtype: 'm.text',
+            body: `@${localpart} 看一下`,
+            'm.mentions': { user_ids: [`@${localpart}:192.168.66.10`] },
+          },
+        }),
+      );
+
+    await mention('$m-pilot', 'dsh-pilot');
+    clock.advance(1300);
+    await tick();
+    await mention('$m-coder', 'dsh-coder');
+    clock.advance(1300);
+    await tick();
+    await mention('$m-ops', 'dsh-ops');
+    clock.advance(1300);
+    await tick();
+
+    expect(published.map((item) => item.envelope.subjectRef)).toEqual(['agent:dsh-pilot', 'agent:dsh-coder', 'agent:dsh-ops']);
+    const sessionIds = published.map((item) => item.envelope.sessionId);
+    expect(new Set(sessionIds).size).toBe(3);
+    for (const agentId of ['dsh-pilot', 'dsh-coder', 'dsh-ops']) {
+      const row = await store.getSession(
+        sessionMapKey(agentId, roomId, '', '@alice:192.168.66.10'),
+      );
+      expect(row?.agentId).toBe(agentId);
+      expect(sessionIds).toContain(row?.sessionId);
+    }
+  });
+
+  it('私聊没有 mention：按唯一 @dsh-* 成员选 coder，pilot 不回', async () => {
+    const members = ['@alice:192.168.66.10', '@dsh-coder:192.168.66.10'];
+    const { app, clock, published } = await setup(undefined, AGENTS, memberDirectory(members));
+    await app.handleEvent(evt('$dm-coder', '你好', { room_id: '!dm-coder:192.168.66.10' }));
+    clock.advance(1300);
+    await tick();
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.subjectRef).toBe('agent:dsh-coder');
+  });
+
+  it('一条消息同时 @ 两个 agent：按配置顺序回 pilot，审计记录被忽略的 coder', async () => {
+    const roomId = '!group:192.168.66.10';
+    const { app, clock, published, store } = await setup(GROUP, AGENTS, memberDirectory(GROUP.members ?? []));
+    await app.handleEvent(
+      evt('$multi', '@dsh-pilot @dsh-coder 一起看', {
+        room_id: roomId,
+        content: {
+          msgtype: 'm.text',
+          body: '@dsh-pilot @dsh-coder 一起看',
+          'm.mentions': {
+            user_ids: ['@dsh-pilot:192.168.66.10', '@dsh-coder:192.168.66.10'],
+          },
+        },
+      }),
+    );
+    clock.advance(1300);
+    await tick();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.subjectRef).toBe('agent:dsh-pilot');
+    const audit = await store.listAudit?.();
+    const route = audit?.find((entry) => entry.action === 'agent.route.multi_mention_ignored');
+    expect(route?.detail).toMatchObject({
+      source: 'm.mentions',
+      selectedAgentId: 'dsh-pilot',
+      ignoredAgentIds: ['dsh-coder'],
+    });
+    expect(await store.getSession(sessionMapKey('dsh-coder', roomId, '', '@alice:192.168.66.10'))).toBeNull();
+  });
+
+  it('body 同时 @ 两个 agent（无 m.mentions）：同样按配置顺序并审计', async () => {
+    const roomId = '!group:192.168.66.10';
+    const { app, clock, published, store } = await setup(GROUP, AGENTS, memberDirectory(GROUP.members ?? []));
+    await app.handleEvent(evt('$body-multi', '@dsh-pilot @dsh-coder 一起看', { room_id: roomId }));
+    clock.advance(1300);
+    await tick();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.subjectRef).toBe('agent:dsh-pilot');
+    const route = (await store.listAudit?.())?.find((entry) => entry.action === 'agent.route.multi_mention_ignored');
+    expect(route?.detail).toMatchObject({ source: 'body', ignoredAgentIds: ['dsh-coder'] });
+  });
+
+  it('body 的 @localpart 带词边界：@dsh-pilot2 不吃 @dsh-pilot', async () => {
+    const { app, clock, published } = await setup(GROUP, AGENTS, memberDirectory(GROUP.members ?? []));
+    await app.handleEvent(evt('$boundary', '@dsh-pilot2 你好', { room_id: '!group:192.168.66.10' }));
+    clock.advance(5000);
+    await tick();
+    expect(published).toHaveLength(0);
+  });
+
+  it('rooms 非空时 ACL 不放宽：未列出的房间不能被 @ 触发', async () => {
+    const agents = [
+      { id: 'dsh-pilot', localpart: 'dsh-pilot', rooms: ['!other:192.168.66.10'] },
+      { id: 'dsh-coder', localpart: 'dsh-coder', rooms: [] },
+    ];
+    const roomId = '!group:192.168.66.10';
+    const { app, clock, published } = await setup(
+      GROUP,
+      agents,
+      memberDirectory(['@alice:192.168.66.10', '@dsh-pilot:192.168.66.10', '@dsh-coder:192.168.66.10']),
+    );
+
+    await app.handleEvent(evt('$acl-pilot', '@dsh-pilot 你好', { room_id: roomId }));
+    clock.advance(5000);
+    await tick();
+    expect(published).toHaveLength(0);
+
+    await app.handleEvent(evt('$acl-coder', '@dsh-coder 你好', { room_id: roomId }));
+    clock.advance(1300);
+    await tick();
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.subjectRef).toBe('agent:dsh-coder');
+  });
+});
