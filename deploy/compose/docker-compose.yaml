@@ -12,6 +12,8 @@ services:
       - dsh-net
     ports:
       - "9000:9000"
+      # 内部 DM 接口，仅绑本机回环；禁止对公网/办公网放行
+      - "127.0.0.1:9002:9002"
     healthcheck:
       test:
         - CMD
@@ -41,6 +43,11 @@ services:
       # 出站模式：c7 切 C7 catch-up 投递；ndjson 为回滚路径（缺省即 ndjson）
       OUTBOUND_MODE: ${OUTBOUND_MODE:-ndjson}
       GW_PG_URL: ${GW_PG_URL:?missing}
+      # 内部 DM 接口：GW_INTERNAL_TOKEN 留空则内部端口不启用（fail-closed）
+      GW_INTERNAL_PORT: "9002"
+      GW_INTERNAL_TOKEN: ${GW_INTERNAL_TOKEN:-}
+      IM_DM_ALLOWLIST: ${IM_DM_ALLOWLIST:-}
+      IM_DM_MAX_CHARS: "4000"
 
   im-bridge:
     build:
