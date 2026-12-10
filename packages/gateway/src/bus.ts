@@ -17,6 +17,13 @@ export interface InboundEnvelope {
   readonly subjectRef: `agent:${string}`;
   /** 智能体的 Matrix localpart：出站代发要用它，不能用 AS 自己的 sender。 */
   readonly agentLocalpart?: string;
+  /**
+   * 该 agent 绑定的平台预设 id（MG-11 契约位）。
+   *
+   * 网关从 `GW_AGENTS[].preset` 带出，桥侧原样转给 `POST /internal/sessions`
+   * 的 `metadata.agentPreset`；缺省/空串＝不带预设（与既有行为逐字一致）。
+   */
+  readonly agentPreset?: string;
   readonly matrix: {
     readonly eventId: string;
     readonly roomId: string;
