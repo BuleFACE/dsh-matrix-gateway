@@ -1,0 +1,75 @@
+name: mg09-image
+
+# 仅用于 MG-09 演示镜像：无 ACR secrets 时走 GHCR + amd64 tar。
+# 这是构建分支专用工作流，不进入 PR 合并范围。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '镜像 tag'
+        required: true
+        default: mg09-mvp-1
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install & verify
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ghcr.io/buleface/dsh-matrix-gateway-test:${{ inputs.tag }}
+
+      - name: Export amd64 tar
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --file deploy/docker/Dockerfile \
+            --tag "dsh-matrix-gateway:${TAG}" \
+            --load .
+          docker save "dsh-matrix-gateway:${TAG}" | gzip -9 > "/tmp/dsh-matrix-gateway-${TAG}-amd64.tar.gz"
+          ls -lh "/tmp/dsh-matrix-gateway-${TAG}-amd64.tar.gz"
+
+      - name: Upload amd64 tar
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-matrix-gateway-${{ inputs.tag }}-amd64
+          path: /tmp/dsh-matrix-gateway-${{ inputs.tag }}-amd64.tar.gz
+          retention-days: 14
