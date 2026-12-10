@@ -154,4 +154,8 @@ curl -s http://127.0.0.1:19003/healthz
 ## 8. PR 与 CI
 
 - PR 指 `batch/mg-09`；**未合并**，未动 PR #65，未打 tag，未构建/推送镜像。
-- 远端 CI（`ci.yml`：install → typecheck → lint → test）：状态见本节回填。
+- PR：[#66](https://github.com/BuleFACE/dsh-matrix-gateway/pull/66)（head `batch/mg-10` → base `batch/mg-09`）。
+- 远端 CI（`ci.yml`：install → typecheck → lint → test）：**verify = success**。
+  - push 事件：[run 48567133575](https://github.com/BuleFACE/dsh-matrix-gateway/actions/runs/48567133575)（2026-12-10T14:23:16Z → 14:23:46Z）
+  - PR 事件：[run 48567161158](https://github.com/BuleFACE/dsh-matrix-gateway/actions/runs/48567161158)（14:23:25Z → 14:23:58Z）
+- PR 阶段不构建镜像；镜像由 Main 在合并验收后构建。
