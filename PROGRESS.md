@@ -133,7 +133,7 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 
 ## MG-08 · 出站正文剥离思维链（2026-12-10）
 
-- **状态**：代码、单测、真实模型 Matrix 主判据、六条回归中可复现部分通过；ARM64 镜像已推 ACR；PR 待创建（目标 `batch/mg-07`）。
+- **状态**：代码、单测、真实模型 Matrix 主判据、六条回归中可复现部分通过；ARM64 镜像已推 ACR；PR #64（目标 `batch/mg-07`）。
 - **分支**：`batch/mg-08`，基于 `batch/mg-07` / `fa53a65`；代码 commit `7c1c9fd`，回执与台账随后入仓。
 - **根因**：`outbound.ts:92-102` 改前 `normalizeEvent()` 对所有 `stream.delta` 一律映射 `TEXT_MESSAGE_CONTENT`，`:97-100` 只取 `text`/`delta`，不看 `kind`；`RunAggregator.push()` `:120-129` 无条件 `this.text += event.delta`，`RUN_FINISHED` 直接交出。平台 NDJSON 已分 `kind=thinking`（index 0）和 `kind=text`（index 1），网关把两段粘成 1360 字。
 - **改动**：新增 `deltaChannel()`（`kind`/`channel`/`channel_kind`，保留 present）、`isThinkingChannel()`（thinking/reasoning/thought/analysis）；`normalizeEvent()` 对 `stream.delta`/`TEXT_MESSAGE_CONTENT` 有通道字段时 thinking→`CUSTOM`、非 text→`CUSTOM`+debug、text 才进正文；无通道字段老格式维持正文并 debug，不按位置猜。`RunDone.suppressed`；`hasDeliverableText()` Unicode 字母/数字/表情；`RUN_FINISHED` 保留 `this.text || event.text` 兜底，空/空白/纯标点返回 `text:'' + suppressed:true` 并 warn。
