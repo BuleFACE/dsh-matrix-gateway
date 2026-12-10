@@ -101,6 +101,12 @@ $ npx vitest run
 
 基线为 29 文件 / 314 例；本批新增 spec：`dm-room.spec.ts`(14)、`internal-http.spec.ts`(14)、`dm-service.spec.ts`(18)、`im-mcp/test/gateway-client.spec.ts`(5)、`im-mcp/test/protocol.spec.ts`(15)、`im-dm.integration.spec.ts`(7)，另在 `store.spec.ts`、`config.spec.ts` 追加用例。
 
+远端 CI（`.github/workflows/ci.yml`，只跑 install/typecheck/lint/test，**不构建镜像**）：
+
+```text
+check-run  verify  completed  success   （commit a4df074）
+```
+
 ### 5.2 回环集成测试（真实 HTTP + 真实 MCP 子进程 + 假 Synapse）
 
 ```text
