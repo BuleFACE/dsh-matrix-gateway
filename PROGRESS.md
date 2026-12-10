@@ -2,11 +2,13 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 15:40 (CST)
+更新时间：2026-12-10 18:10 (CST)
 
 ## 当前状态
 
-**状态：DONE（2026-12-06 15:40 最终收口）** — **42/42 issue 全部关闭**，无 open issue。
+**状态：MG-09 代码收口，真机（C 档）待验** — 分支 `batch/mg-09`，PR **#65**（指 `batch/mg-08`，未合并，等验收）。
+
+> 2026-12-10：MG-09（IM 主动消息壳 im-mcp）落地，见下方「MG-09」节。MG-06/07/08 的结论不变。
 
 > 2026-12-07：MG-06（C7 出站切换）已开工，见下方「MG-06」节；MG-00～MG-05 的 42/42 收口记录不变。
 
@@ -64,6 +66,18 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 3. 测试机 192.168.66.10 上对齐 C7 token，跑 c7 模式 e2e；NDJSON 回滚开关必须实测。
 4. MG-06 回执已写回本文件；结论为「代码收口，真机正向受阻」（见下方 MG-06 节），未标 DONE。
 5. ARM64、离线包、模型接入仍按原计划后置，不混入本批。
+
+## MG-09 · IM 主动消息壳 im-mcp（2026-12-10 代码收口，真机待验）
+
+- **目标**：网关外新增 `im-mcp` 壳，单 agent（`dsh-pilot`）以自身身份主动给**白名单**用户发文本 DM，能创建或复用 DM 房间；入站链路完全不动。
+- **契约**：`docs/09-MG-09-IM-DM主动消息壳批次.md`（内部 API `/internal/im/dm/ensure`、`/internal/im/messages`，独立端口 `9002` + `X-Internal-Token`；`dm_room_map` 按 `(agent_id,target_mxid)` 复用；MCP 工具 `im_open_dm`/`im_send_message`，单实例绑 `AGENT_ID`）。
+- **组织**：I1 契约（批负责人）→ W1 并行 I2/I3/I4 → W2 I5 → W3 并行 I6/I7 → W4 并行 I8/I9 → W5 回执台账与 PR。一 issue 一子智能体、一 commit、文件所有权互斥；批负责人只拆单/评审/合并/验收。
+- **代码**：`packages/im-mcp/**`（零依赖 stdio JSON-RPC）、`gateway/src/{internal-http,dm-service,dm-room}.ts`、`store.ts`+`schema.sql`（`dm_room_map`）、`config.ts`/`index.ts`（`GW_INTERNAL_*`、`IM_DM_ALLOWLIST`、`IM_DM_MAX_CHARS`）、compose 只绑 `127.0.0.1:9002`、Dockerfile 接 im-mcp。
+- **门禁**：`typecheck` 干净；`npm test` **35 文件 / 399 例全绿**（基线 29/314）；回环集成 `im-dm.integration.spec.ts` 7 例绿；`scripts/im-dm-demo.sh --mode=loopback` → `RESULT=PASS（7/7）`。
+- **安全**：`docs/05` SEC-12 改判为「部分收紧」、新增 **SEC-20** 与 §9 主动消息面（控制点 S1–S8 + 6 条残余风险 + 上线前置）；`docs/06` 补 §7.6 配置/启停、§5.12 分诊、审计巡检 SQL。
+- **未取得（不标 DONE）**：C 档真机四项（Element invite→join→看到消息→回复触发同一 agent、二次复用同 room、非白名单拒绝、重启后 map 仍在 + `audit_log` 有 `im.dm.proactive`）。本轮执行环境无 docker、到 `192.168.66.10:22` 不通，需按回执 §6.2 在测试机上跑 `scripts/im-dm-demo.sh --mode=real` 并回填。
+- **PR**：#65 指 `batch/mg-08`，PR 阶段不构建镜像，未合并。
+- **遗留**：k8s 清单未接 9002（生产另开单）；生产需把 demo 的 `rooms=[]`+`trigger=["dm"]` 换成动态 DM ACL；复用分支不做二次成员校验。
 
 ## 收口记录
 

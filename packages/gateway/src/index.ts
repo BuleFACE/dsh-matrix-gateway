@@ -3,8 +3,12 @@ import { createServer } from 'node:http';
 import { GatewayApp } from './app.js';
 import type { InboundEnvelope } from './bus.js';
 import { describeConfig, loadConfig, type GatewayConfig } from './config.js';
+import { createDmRoomPrimitives } from './dm-room.js';
+import { createDmService } from './dm-service.js';
 import { createAppServiceServer } from './http.js';
+import { createInternalServer } from './internal-http.js';
 import { ensureConfiguredIdentities } from './identity.js';
+import { MatrixSender } from './matrix.js';
 import { Metrics } from './metrics.js';
 import { createNatsPublisher } from './nats.js';
 import { PlatformClient } from './platform.js';
@@ -29,6 +33,20 @@ export { ensureConfiguredIdentities, ensureUser, joinRoom } from './identity.js'
 export { createNatsPublisher } from './nats.js';
 export { Metrics, type LabelValues } from './metrics.js';
 export { MatrixSender, type MatrixSenderOptions, type SendMessageInput, type ReactInput } from './matrix.js';
+export {
+  createInternalServer,
+  isInternalApiError,
+  type InternalApiError,
+  type InternalHandlers,
+} from './internal-http.js';
+export {
+  createDmService,
+  parseDmAllowlist,
+  DmError,
+  type DmServiceDeps,
+  type DmService,
+} from './dm-service.js';
+export { createDmRoomPrimitives, type DmRoomPrimitives } from './dm-room.js';
 export { AS_LOCALPART, assertAsLocalpart, resolveSenderMxid } from './mxid.js';
 export {
   OutboundPipeline,
@@ -138,6 +156,52 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
   await new Promise<void>((resolve) => metricsServer.listen(metricsPort, '0.0.0.0', () => resolve()));
   console.log(`[gateway] 指标监听 :${metricsPort}/metrics`);
 
+  // 内部 DM 端口：仅在显式配置 GW_INTERNAL_TOKEN 时启用；未设置 fail-closed 不监听。
+  let internal: ReturnType<typeof createInternalServer> | undefined;
+  if (config.internal.token !== undefined) {
+    const rooms = createDmRoomPrimitives({
+      homeserverUrl: config.matrix.homeserverUrl,
+      asToken: config.matrix.asToken,
+      serverName: config.matrix.serverName,
+      log,
+    });
+    const sender = new MatrixSender({
+      baseUrl: config.matrix.homeserverUrl,
+      asToken: config.matrix.asToken,
+      serverName: config.matrix.serverName,
+      senderLocalpart: config.matrix.senderLocalpart,
+    });
+    const dm = createDmService({
+      store,
+      rooms,
+      sender,
+      allowlist: config.internal.allowlist,
+      serverName: config.matrix.serverName,
+      agents: config.agents,
+      maxChars: config.internal.dmMaxChars,
+      log,
+    });
+    internal = createInternalServer({
+      host: config.http.host,
+      port: config.internal.port,
+      token: config.internal.token,
+      handlers: dm,
+      log,
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        internal!.server.once('error', reject);
+        internal!.server.listen(config.internal.port, config.http.host, () => resolve());
+      });
+    } catch (err) {
+      await internal.close().catch(() => undefined);
+      throw err;
+    }
+    console.log(`[gateway] 内部端口监听 :${config.internal.port}`);
+  } else {
+    console.log('[gateway] 内部端口未启用（缺 GW_INTERNAL_TOKEN）');
+  }
+
   const server = createAppServiceServer({
     host: config.http.host,
     port: config.http.port,
@@ -156,6 +220,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     app,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (internal) await internal.close();
       await new Promise<void>((resolve) => metricsServer.close(() => resolve()));
       await app.close();
       await publisher.close();

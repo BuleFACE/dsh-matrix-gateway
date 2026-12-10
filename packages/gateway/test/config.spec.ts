@@ -113,6 +113,53 @@ describe('出站模式 OUTBOUND_MODE', () => {
   });
 });
 
+describe('internal 端口与 DM 配置', () => {
+  it('默认 port=9002、token undefined（不启用）、白名单为空、上限 4000', () => {
+    const c = loadConfig(base);
+    expect(c.internal.port).toBe(9002);
+    expect(c.internal.token).toBeUndefined();
+    expect(c.internal.allowlist).toEqual([]);
+    expect(c.internal.dmMaxChars).toBe(4000);
+  });
+
+  it('设置合法 token（≥24 字符）后原样保留', () => {
+    const token = 'internal-token-0123456789abcdef';
+    const c = loadConfig({ ...base, GW_INTERNAL_TOKEN: token });
+    expect(c.internal.token).toBe(token);
+    expect(c.internal.token?.length).toBeGreaterThanOrEqual(24);
+  });
+
+  it('短 token（<24 字符）fail-closed 抛错', () => {
+    expect(() => loadConfig({ ...base, GW_INTERNAL_TOKEN: 'short-token' })).toThrow(/GW_INTERNAL_TOKEN/);
+  });
+
+  it('IM_DM_ALLOWLIST 逗号/空格混排解析为完整 mxid 列表', () => {
+    const c = loadConfig({
+      ...base,
+      IM_DM_ALLOWLIST: '@alice:matrix.example.internal, @bob:matrix.example.internal  @carol:matrix.example.internal',
+    });
+    expect(c.internal.allowlist).toEqual([
+      '@alice:matrix.example.internal',
+      '@bob:matrix.example.internal',
+      '@carol:matrix.example.internal',
+    ]);
+  });
+
+  it('非法白名单项启动即失败，错误信息带 IM_DM_ALLOWLIST', () => {
+    expect(() => loadConfig({ ...base, IM_DM_ALLOWLIST: 'not-a-mxid' })).toThrow(/IM_DM_ALLOWLIST/);
+  });
+
+  it('describeConfig 只透出脱敏快照，不含 token 原文', () => {
+    const token = 'internal-token-0123456789abcdef';
+    const c = loadConfig({ ...base, GW_INTERNAL_TOKEN: token, IM_DM_ALLOWLIST: '@alice:matrix.example.internal' });
+    const view = describeConfig(c);
+    const text = JSON.stringify(view);
+    expect(text).not.toContain(token);
+    const internal = view.internal as Record<string, unknown>;
+    expect(internal).toMatchObject({ enabled: true, allowlistCount: 1, port: 9002, dmMaxChars: 4000 });
+  });
+});
+
 describe('日志脱敏', () => {
   it('describeConfig 不包含任何 token', () => {
     const text = JSON.stringify(describeConfig(loadConfig(base)));

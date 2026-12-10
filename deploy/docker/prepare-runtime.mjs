@@ -8,7 +8,7 @@
  */
 import { cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
-const PACKAGES = ['behavior', 'gateway', 'im-bridge'];
+const PACKAGES = ['behavior', 'gateway', 'im-bridge', 'im-mcp'];
 
 for (const pkg of PACKAGES) {
   const from = `dist/${pkg}/src`;

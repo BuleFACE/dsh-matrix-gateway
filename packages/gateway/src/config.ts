@@ -1,3 +1,5 @@
+import { parseDmAllowlist } from './dm-service.js';
+
 /**
  * 网关配置。
  *
@@ -12,6 +14,14 @@ export interface GatewayConfig {
     readonly senderLocalpart: string;
   };
   readonly http: { readonly host: string; readonly port: number };
+  readonly internal: {
+    readonly port: number; // GW_INTERNAL_PORT，默认 9002
+    /** 未设置 = 内部端口不启用（fail-closed，只打一条日志）。 */
+    readonly token: string | undefined;
+    /** 由 parseDmAllowlist 解析；空数组 = 全拒。 */
+    readonly allowlist: readonly string[];
+    readonly dmMaxChars: number; // IM_DM_MAX_CHARS，默认 4000
+  };
   readonly bus: {
     readonly natsUrl: string;
     /** 四个共享点共用这一个前缀：publish、stream subjects、consumer filter、建流脚本。 */
@@ -141,6 +151,15 @@ function parseAgents(env: NodeJS.ProcessEnv, orgId: string): readonly AgentSpec[
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
+  // 内部端口令牌：未设置 = 不启用；设置后长度 < 24 字符 fail-closed。
+  // 注意：令牌是否与 AS/HS/platform 等其它令牌复用无法在配置层程序化校验，
+  // 需人工在轮换与部署评审中核查（契约 §2-S5、§3.3）。
+  const internalToken = read(env, 'GW_INTERNAL_TOKEN');
+  if (internalToken !== undefined && internalToken.length < 24) {
+    throw new Error('GW_INTERNAL_TOKEN 长度不足 24 字符（fail-closed；不得与其它令牌复用，复用风险需人工排查）');
+  }
+  const internalAllowlist = parseDmAllowlist(read(env, 'IM_DM_ALLOWLIST'));
+
   const bus = {
     natsUrl: read(env, 'NATS_URL') ?? 'nats://nats:4222',
     eventPrefix: read(env, 'DSH_EVENT_PREFIX') ?? 'dsh.org',
@@ -159,6 +178,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     http: {
       host: read(env, 'GATEWAY_HOST') ?? '0.0.0.0',
       port: num(env, 'GATEWAY_PORT', 9000),
+    },
+    internal: {
+      port: num(env, 'GW_INTERNAL_PORT', 9002),
+      token: internalToken,
+      allowlist: internalAllowlist,
+      dmMaxChars: num(env, 'IM_DM_MAX_CHARS', 4000),
     },
     bus,
     platform: {
@@ -204,6 +229,12 @@ export function describeConfig(config: GatewayConfig): Record<string, unknown> {
   return {
     matrix: { homeserverUrl: config.matrix.homeserverUrl, serverName: config.matrix.serverName },
     http: config.http,
+    internal: {
+      port: config.internal.port,
+      enabled: config.internal.token !== undefined,
+      allowlistCount: config.internal.allowlist.length,
+      dmMaxChars: config.internal.dmMaxChars,
+    },
     bus: config.bus,
     platform: {
       baseUrl: config.platform.baseUrl,

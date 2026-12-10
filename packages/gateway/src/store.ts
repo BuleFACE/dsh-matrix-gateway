@@ -33,6 +33,13 @@ export interface IdentityRow {
   readonly enabled?: boolean;
 }
 
+/** dm_room_map 行：(agent, target mxid) → DM room_id。 */
+export interface DmRoomRow {
+  readonly agentId: string;
+  readonly targetMxid: string;
+  readonly roomId: string;
+}
+
 export interface Store {
   /** 返回 true 表示首次见到；false 表示重复投递。 */
   markProcessed(input: { eventId: string; roomId: string; senderMxid: string }): Promise<boolean>;
@@ -45,6 +52,12 @@ export interface Store {
   getIdentity(mxid: string): Promise<IdentityRow | null>;
   /** 仅内存实现提供，测试与本地排查用。 */
   listIdentities?(): Promise<readonly IdentityRow[]>;
+  /** DM 房间映射：(agent, target mxid) 未命中返回 null。 */
+  getDmRoom(agentId: string, targetMxid: string): Promise<DmRoomRow | null>;
+  /** 同键重复写覆盖 room_id，并刷新 updated_at。 */
+  putDmRoom(row: DmRoomRow): Promise<void>;
+  /** 仅内存实现提供，测试与本地排查用。 */
+  listDmRooms?(): Promise<readonly DmRoomRow[]>;
   getCursor(sessionId: string): Promise<number>;
   setCursor(sessionId: string, cursor: number): Promise<void>;
   writeAudit(entry: AuditEntry): Promise<void>;
@@ -70,8 +83,10 @@ export function createMemoryStore(): Store {
   const processed = new Set<string>();
   const sessions = new Map<string, SessionRow>();
   const identities = new Map<string, IdentityRow>();
+  const dmRooms = new Map<string, DmRoomRow>();
   const cursors = new Map<string, number>();
   const audit: AuditEntry[] = [];
+  const dmKey = (agentId: string, targetMxid: string) => `${agentId}|${targetMxid}`;
   return {
     async markProcessed({ eventId }) {
       if (processed.has(eventId)) return false;
@@ -95,6 +110,15 @@ export function createMemoryStore(): Store {
     },
     async listIdentities() {
       return [...identities.values()];
+    },
+    async getDmRoom(agentId, targetMxid) {
+      return dmRooms.get(dmKey(agentId, targetMxid)) ?? null;
+    },
+    async putDmRoom(row) {
+      dmRooms.set(dmKey(row.agentId, row.targetMxid), row);
+    },
+    async listDmRooms() {
+      return [...dmRooms.values()];
     },
     async getCursor(sessionId) {
       return cursors.get(sessionId) ?? 0;
@@ -197,6 +221,32 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
         ...(row.display_name !== null ? { displayName: row.display_name } : {}),
         enabled: row.enabled,
       };
+    },
+
+    async getDmRoom(agentId, targetMxid) {
+      const res = await pool.query(
+        `SELECT agent_id, target_mxid, room_id
+           FROM ${schema}.dm_room_map
+          WHERE agent_id = $1 AND target_mxid = $2`,
+        [agentId, targetMxid],
+      );
+      const row = res.rows[0];
+      if (!row) return null;
+      return {
+        agentId: row.agent_id,
+        targetMxid: row.target_mxid,
+        roomId: row.room_id,
+      };
+    },
+
+    async putDmRoom(row) {
+      await pool.query(
+        `INSERT INTO ${schema}.dm_room_map (agent_id, target_mxid, room_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (agent_id, target_mxid) DO UPDATE
+           SET room_id = EXCLUDED.room_id, updated_at = now()`,
+        [row.agentId, row.targetMxid, row.roomId],
+      );
     },
 
     async getCursor(sessionId) {
