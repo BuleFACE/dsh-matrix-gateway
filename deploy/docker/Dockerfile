@@ -12,11 +12,16 @@
 #   gateway   默认 CMD：node packages/gateway/dist/main.js
 #   im-bridge compose 里 command 覆盖：node packages/im-bridge/dist/main.js
 #   im-mcp    stdio MCP 壳，command 覆盖：node packages/im-mcp/dist/main.js
+#   im-mcp    HTTP 形态，command 覆盖：node packages/im-mcp/dist/http.js
 #
-# im-mcp 手工启动（挂到 dsh 网络上，由宿主/网关经 stdio 拉起）：
+# im-mcp stdio 手工启动（挂到 dsh 网络上，由宿主/网关经 stdio 拉起）：
 #   docker run -i --rm --network <dsh-net> \
 #     -e AGENT_ID -e GW_INTERNAL_URL -e GW_INTERNAL_TOKEN \
 #     <image> node packages/im-mcp/dist/main.js
+#
+# im-mcp HTTP 形态手工启动（只发布回环 9003，路径即 agent）：
+#   docker run -p 127.0.0.1:9003:9003 -e GW_INTERNAL_URL -e GW_INTERNAL_TOKEN -e IM_MCP_AGENTS \
+#     <image> node packages/im-mcp/dist/http.js
 #
 # 构建（在仓库根目录）：
 #   docker build -f deploy/docker/Dockerfile -t dsh-matrix-gateway:dev .
@@ -63,6 +68,7 @@ COPY --from=build /app/packages/im-mcp/package.json packages/im-mcp/package.json
 COPY --from=build /app/packages/im-mcp/dist packages/im-mcp/dist
 
 USER node
-# 9000 gateway 业务端口，9001 im-bridge NATS 出站，9002 网关内部端口（im-mcp 回连）
-EXPOSE 9000 9001 9002
+# 9000 gateway 业务端口；9001 im-bridge NATS 出站；9002 网关内部端口（im-mcp 回连）；
+# 9003 im-mcp HTTP 形态端口（与 9002 区分，勿混）。
+EXPOSE 9000 9001 9002 9003
 CMD ["node", "packages/gateway/dist/main.js"]
