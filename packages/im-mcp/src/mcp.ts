@@ -21,6 +21,12 @@ export interface McpServerOptions {
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
 
+/** 工具调用结果形状（HTTP 传输层复用，契约 §3.4）。 */
+export interface ToolCallResult {
+  content: Array<{ type: 'text'; text: string }>;
+  isError: boolean;
+}
+
 interface OutputLike {
   write(chunk: string): void;
 }
@@ -54,7 +60,11 @@ class McpHandlerError extends Error {
 
 const RESERVED_ARGS = ['agent_id', 'agentId', 'sender', 'senderMxid'];
 
-const TOOL_DEFS = [
+export const TOOL_DEFS: ReadonlyArray<{
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+}> = [
   {
     name: 'im_open_dm',
     description: '创建或复用与目标 Matrix 用户的私聊（DM）房间；目标必须在服务端白名单内。',
@@ -81,7 +91,7 @@ const TOOL_DEFS = [
       required: ['target_mxid', 'text'],
     },
   },
-] as const;
+];
 
 type ToolHandler = (
   args: Record<string, unknown>,
@@ -173,6 +183,19 @@ async function callTool(params: unknown, opts: McpServerOptions): Promise<Record
     const mapped = mapError(err);
     return errorCallResult(mapped.code, mapped.message);
   }
+}
+
+/**
+ * 传输无关的工具调用入口（HTTP 传输层复用，契约 §3.4）。
+ * 结果形状与 stdio 口径一致：`content:[{type:'text',text:<JSON>}]` + `isError`，
+ * 网关错误码原样透传。
+ */
+export async function invokeTool(
+  params: unknown,
+  opts: McpServerOptions,
+): Promise<ToolCallResult> {
+  const result = await callTool(params, opts);
+  return result as unknown as ToolCallResult;
 }
 
 async function dispatch(
