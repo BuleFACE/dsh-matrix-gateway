@@ -97,11 +97,12 @@ export class ImBridge {
 
     const known = await this.deps.store.getSession(mapKey);
     if (!known) {
+      const agentPreset = envelope.agentPreset ?? '';
       const opened = await this.deps.platform.openSession({
         userId: envelope.userId,
         sessionId: envelope.sessionId,
         resume: true,
-        preset: '',
+        preset: agentPreset,
       });
       sessionId = opened.sessionId;
       await this.deps.store.putSession({
@@ -142,10 +143,11 @@ export class ImBridge {
       // 这不是用户错误，重开一个会话再试一次；重试仍失败才走错误回执。
       if (sessionGone(events)) {
         this.deps.log?.('平台会话已失效，重开重试', { sessionId });
+        const agentPreset = envelope.agentPreset ?? '';
         const reopened = await this.deps.platform.openSession({
           userId: envelope.userId,
           resume: false,
-          preset: '',
+          preset: agentPreset,
         });
         sessionId = reopened.sessionId;
         await this.deps.store.putSession({ mapKey, sessionId, agentId, roomId, threadRoot, userId: envelope.userId });
@@ -211,10 +213,11 @@ export class ImBridge {
         sessionId: sid,
         error: err.message,
       });
+      const agentPreset = envelope.agentPreset ?? '';
       const reopened = await this.deps.platform.openSession({
         userId: envelope.userId,
         resume: false,
-        preset: '',
+        preset: agentPreset,
       });
       sid = reopened.sessionId;
       await this.deps.store.putSession({
