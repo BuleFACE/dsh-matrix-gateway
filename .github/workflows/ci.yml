@@ -39,8 +39,8 @@ jobs:
         run: npm test
 
   image:
-    # 仅 MG-10 构建分支：产出 GHCR 多架构 + amd64 tar，不进 PR。
-    if: github.ref == 'refs/heads/batch/mg10-image'
+    # 仅 MG-12 构建分支：产出 GHCR 多架构 + amd64 tar，不进 PR。
+    if: github.ref == 'refs/heads/batch/mg12-image'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -72,23 +72,23 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ghcr.io/buleface/dsh-matrix-gateway-test:mg10-mvp-1
+          tags: ghcr.io/buleface/dsh-matrix-gateway-test:mg12-i1
 
       - name: Export amd64 tar
         run: |
           docker buildx build \
             --platform linux/amd64 \
             --file deploy/docker/Dockerfile \
-            --tag dsh-matrix-gateway:mg10-mvp-1 \
+            --tag dsh-matrix-gateway:mg12-i1 \
             --load .
-          docker save dsh-matrix-gateway:mg10-mvp-1 | gzip -9 > /tmp/dsh-matrix-gateway-mg10-mvp-1-amd64.tar.gz
-          ls -lh /tmp/dsh-matrix-gateway-mg10-mvp-1-amd64.tar.gz
+          docker save dsh-matrix-gateway:mg12-i1 | gzip -9 > /tmp/dsh-matrix-gateway-mg12-i1-amd64.tar.gz
+          ls -lh /tmp/dsh-matrix-gateway-mg12-i1-amd64.tar.gz
 
       - name: Upload amd64 tar
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-matrix-gateway-mg10-mvp-1-amd64
-          path: /tmp/dsh-matrix-gateway-mg10-mvp-1-amd64.tar.gz
+          name: dsh-matrix-gateway-mg12-i1-amd64
+          path: /tmp/dsh-matrix-gateway-mg12-i1-amd64.tar.gz
           retention-days: 14
 
   # 说明：PR 阶段不构建镜像（与 DSH 主线纪律一致）。
