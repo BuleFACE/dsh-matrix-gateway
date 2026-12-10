@@ -86,6 +86,39 @@ services:
       GW_BRIDGE_ACK_WAIT_MS: "600000"
       GW_BRIDGE_MAX_DELIVER: "5"
 
+  im-mcp-http:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: dsh-matrix-gateway:dev
+    container_name: im-mcp-http
+    restart: unless-stopped
+    command: ["node", "packages/im-mcp/dist/http.js"]
+    # 红线 H5：只发布回环 9003；禁止发布 9002/9000
+    ports:
+      - "127.0.0.1:9003:9003"
+    # 红线 H5：不需要直连 Synapse，只挂 dsh-net，不挂 matrix-net
+    networks:
+      - dsh-net
+    depends_on:
+      - matrix-gateway
+    # 红线 H5：只回连网关内部端口，不持 MATRIX_AS_TOKEN / MATRIX_HS_TOKEN
+    environment:
+      GW_INTERNAL_URL: http://matrix-gateway:9002
+      GW_INTERNAL_TOKEN: ${GW_INTERNAL_TOKEN:-}
+      IM_MCP_MAX_CHARS: "4000"
+      IM_MCP_AGENTS: ${IM_MCP_AGENTS:-dsh-pilot,dsh-ops}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:9003/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
 networks:
   matrix-net:
     external: true
