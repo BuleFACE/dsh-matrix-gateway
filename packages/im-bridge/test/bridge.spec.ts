@@ -84,6 +84,49 @@ describe('ImBridge', () => {
     expect(saved?.sessionId).toBe('im-dm-0123456789abcdef0123456789abcdef');
   });
 
+  it('信封带 agentPreset 时，首次开会话把 preset 透传给平台', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    expect(await bridge.handle(envelope({ agentPreset: 'ps_demo_pilot' }))).toBe('ok');
+    expect(openSession).toHaveBeenCalledOnce();
+    expect(openSession.mock.calls[0]?.[0]?.preset).toBe('ps_demo_pilot');
+  });
+
+  it('信封不带 agentPreset 时，首次开会话 preset 仍为空串', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    expect(openSession.mock.calls[0]?.[0]?.preset).toBe('');
+  });
+
+  it('信封 agentPreset 显式为空串时，首次开会话 preset 仍为空串', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    expect(await bridge.handle(envelope({ agentPreset: '' }))).toBe('ok');
+    expect(openSession.mock.calls[0]?.[0]?.preset).toBe('');
+  });
+
   it('过期信封不执行', async () => {
     const store = createMemoryStore();
     const turn = vi.fn();
@@ -169,6 +212,40 @@ describe('ImBridge', () => {
     expect(turns).toEqual(['old-1', 'new-1']);
     expect((await store.getSession(key))?.sessionId).toBe('new-1');
     expect(onRun).toHaveBeenCalledOnce();
+  });
+
+  it('会话失效重开时，把信封 agentPreset 透传给平台', async () => {
+    const store = createMemoryStore();
+    const key = sessionMapKey('pilot', '!dm:hs', '$e1', '@alice:hs');
+    await store.putSession({
+      mapKey: key,
+      sessionId: 'old-1',
+      agentId: 'pilot',
+      roomId: '!dm:hs',
+      threadRoot: '$e1',
+      userId: '@alice:hs',
+    });
+
+    const opens: Array<{ preset: string }> = [];
+    const platform = platformStub({
+      async openSession(opts: { resume: boolean; preset: string }) {
+        opens.push(opts);
+        return { sessionId: `new-${opens.length}`, cwd: '/w' };
+      },
+      async turn(id: string, _text: string, onEvent?: (event: Record<string, unknown>) => void) {
+        if (id === 'old-1') {
+          onEvent?.({ type: 'error', message: `会话 ${id} 已关闭` });
+          return;
+        }
+        onEvent?.({ type: 'stream.delta', text: '好' });
+      },
+    } as Partial<PlatformClient>);
+
+    const bridge = new ImBridge({ platform, store });
+
+    expect(await bridge.handle(envelope({ agentPreset: 'ps_demo_pilot' }))).toBe('ok');
+    expect(opens).toHaveLength(1);
+    expect(opens[0]?.preset).toBe('ps_demo_pilot');
   });
 });
 
@@ -297,6 +374,43 @@ describe('ImBridge c7 出站模式', () => {
     expect(turn.mock.invocationCallOrder[0]!).toBeLessThan(
       catchUp.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('c7 会话 404 重开时，把信封 agentPreset 透传给平台', async () => {
+    const store = createMemoryStore();
+    const key = sessionMapKey('pilot', '!dm:hs', '$e1', '@alice:hs');
+    await store.putSession({
+      mapKey: key,
+      sessionId: 'old-1',
+      agentId: 'pilot',
+      roomId: '!dm:hs',
+      threadRoot: '$e1',
+      userId: '@alice:hs',
+    });
+
+    const opens: Array<{ preset: string }> = [];
+    const platform = platformStub({
+      async openSession(opts: { resume: boolean; preset: string }) {
+        opens.push(opts);
+        return { sessionId: `new-${opens.length}`, cwd: '/w' };
+      },
+    } as Partial<PlatformClient>);
+
+    const ensureBaseline = vi.fn(async (sid: string) => {
+      if (sid === 'old-1') throw new C7SessionMissingError(sid, '会话不存在');
+    });
+    const catchUp = vi.fn(async (_env: InboundEnvelope, sid: string) => ({ drained: true }));
+    const reset = vi.fn();
+    const bridge = new ImBridge({
+      platform,
+      store,
+      mode: 'c7',
+      c7Outbound: { ensureBaseline, catchUp, reset },
+    });
+
+    expect(await bridge.handle(envelope({ agentPreset: 'ps_demo_pilot' }))).toBe('ok');
+    expect(opens).toHaveLength(1);
+    expect(opens[0]?.preset).toBe('ps_demo_pilot');
   });
 
   it('c7 基线（turn 前）抛普通错误原样上抛，turn / 收据 / catchUp 均不执行', async () => {
