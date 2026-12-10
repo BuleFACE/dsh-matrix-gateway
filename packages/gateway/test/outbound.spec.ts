@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSseChunk, RunAggregator } from '../src/outbound.js';
+import { normalizeEvent, parseSseChunk, RunAggregator } from '../src/outbound.js';
 
 describe('RunAggregator', () => {
   it('三个 delta 拼成一句话，RUN_FINISHED 交出', () => {
@@ -38,6 +38,82 @@ describe('RunAggregator', () => {
     agg.push({ type: 'RUN_STARTED', runId: 'b' });
     agg.push({ type: 'TEXT_MESSAGE_CONTENT', delta: '新' });
     expect(agg.push({ type: 'RUN_FINISHED', runId: 'b' })).toEqual({ done: true, text: '新', runId: 'b' });
+  });
+});
+
+describe('normalizeEvent stream.delta 通道分流', () => {
+  it('thinking → CUSTOM，text → TEXT_MESSAGE_CONTENT，聚合结果只有正文', () => {
+    const thinking = normalizeEvent({
+      type: 'stream.delta',
+      kind: 'thinking',
+      index: 0,
+      text: 'The user is asking a question in Chinese: "用一句话解释什么是 Matrix AppService" ...',
+    });
+    expect(thinking.type).toBe('CUSTOM');
+
+    const answer = 'Matrix AppService(应用服务)是 Matrix 协议中的一种特殊服务器组件。';
+    const text = normalizeEvent({ type: 'stream.delta', kind: 'text', index: 1, text: answer });
+    expect(text.type).toBe('TEXT_MESSAGE_CONTENT');
+    expect(text.delta).toBe(answer);
+
+    const agg = new RunAggregator();
+    agg.push({ type: 'RUN_STARTED', runId: 'r-think' });
+    agg.push(thinking);
+    agg.push(text);
+    expect(agg.push({ type: 'RUN_FINISHED', runId: 'r-think' })).toEqual({
+      done: true,
+      text: answer,
+      runId: 'r-think',
+    });
+  });
+
+  it('只有 thinking、没有 text：RUN_FINISHED 不产出可投递正文', () => {
+    const agg = new RunAggregator();
+    agg.push({ type: 'RUN_STARTED', runId: 'r-only-think' });
+    agg.push(
+      normalizeEvent({
+        type: 'stream.delta',
+        kind: 'thinking',
+        text: '只想了很久，但没有答案。',
+      }),
+    );
+    const done = agg.push(normalizeEvent({ type: 'stream.done', text: '' }));
+    expect(done).toMatchObject({ done: true, text: '', runId: 'r-only-think', suppressed: true });
+  });
+
+  it('带 kind 但不是 text/thinking：不按位置猜，按 CUSTOM 丢弃', () => {
+    const event = normalizeEvent({ type: 'stream.delta', kind: 'tool', text: '别猜' });
+    expect(event.type).toBe('CUSTOM');
+  });
+
+  it('老格式无 kind：维持当正文的现有行为，不崩', () => {
+    const legacy = normalizeEvent({ type: 'stream.delta', delta: '旧格式正文' });
+    expect(legacy.type).toBe('TEXT_MESSAGE_CONTENT');
+    expect(legacy.delta).toBe('旧格式正文');
+
+    const agg = new RunAggregator();
+    agg.push({ type: 'RUN_STARTED', runId: 'r-legacy' });
+    agg.push(legacy);
+    expect(agg.push({ type: 'RUN_FINISHED', runId: 'r-legacy' })).toEqual({
+      done: true,
+      text: '旧格式正文',
+      runId: 'r-legacy',
+    });
+  });
+
+  it('stream.done.text 兜底仍是答案，不因空 delta 丢失', () => {
+    const agg = new RunAggregator();
+    agg.push({ type: 'RUN_STARTED', runId: 'r-done-text' });
+    const done = agg.push(normalizeEvent({ type: 'stream.done', text: '只在 done 里的答案' }));
+    expect(done).toEqual({ done: true, text: '只在 done 里的答案', runId: 'r-done-text' });
+  });
+
+  it('只有标点的正文同样不投递', () => {
+    const agg = new RunAggregator();
+    agg.push({ type: 'RUN_STARTED', runId: 'r-punct' });
+    agg.push({ type: 'TEXT_MESSAGE_CONTENT', delta: '……！？' });
+    const done = agg.push({ type: 'RUN_FINISHED', runId: 'r-punct' });
+    expect(done).toMatchObject({ done: true, text: '', suppressed: true });
   });
 });
 

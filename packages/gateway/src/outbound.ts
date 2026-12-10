@@ -51,6 +51,8 @@ export interface RunDone {
   readonly text: string;
   readonly runId: string;
   readonly error?: string;
+  /** 正文为空或仅标点，聚合器已拦截，不应投递。 */
+  readonly suppressed?: true;
 }
 
 /**
@@ -88,9 +90,57 @@ const AGUI_TYPES = new Set<string>([
   'CUSTOM',
 ]);
 
+/**
+ * 读取 delta 自带的通道标识。
+ *
+ * 现场引擎（qwen4-35b-a3b / ark-shim）在 `stream.delta` 上带 `kind`：
+ * `kind=thinking` 是思维链，`kind=text` 才是回答正文。部分引擎可能用
+ * `channel` 表达同一语义，因此一并识别；两者都没有时返回 undefined，
+ * 由调用方按老格式处理并打 debug 日志，绝不按“第几段”猜。
+ */
+interface DeltaChannel {
+  /** 事件是否显式带了通道字段（即便值是空串也算带）。 */
+  readonly present: boolean;
+  /** 归一化后的通道值；非字符串或空串时为空串。 */
+  readonly value: string;
+}
+
+function deltaChannel(raw: Record<string, unknown>): DeltaChannel {
+  for (const key of ['kind', 'channel', 'channel_kind'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+    const value = raw[key];
+    if (value === undefined || value === null) continue;
+    return {
+      present: true,
+      value: typeof value === 'string' ? value.trim().toLowerCase() : '',
+    };
+  }
+  return { present: false, value: '' };
+}
+
+function isThinkingChannel(channel: string): boolean {
+  return channel === 'thinking' || channel === 'reasoning' || channel === 'thought' || channel === 'analysis';
+}
+
 /** 把引擎原生事件或 AG-UI 事件统一成 AgUiEvent；未知类型退化成 CUSTOM。 */
 export function normalizeEvent(raw: Record<string, unknown>): AgUiEvent {
   const type = typeof raw['type'] === 'string' ? raw['type'] : '';
+  const channel = deltaChannel(raw);
+
+  // 只有 stream.delta 有通道语义；AG-UI 大写事件若也带了 thinking 标记，
+  // 同样不能在正文流里出现。
+  const isDelta = type === 'stream.delta' || type === 'TEXT_MESSAGE_CONTENT';
+  if (isDelta && channel.present) {
+    if (isThinkingChannel(channel.value)) return { ...raw, type: 'CUSTOM' };
+    if (channel.value !== 'text') {
+      console.debug('[outbound] stream.delta 未知通道，按 CUSTOM 丢弃', { channel: channel.value, raw });
+      return { ...raw, type: 'CUSTOM' };
+    }
+  } else if (type === 'stream.delta' && !channel.present) {
+    // 老格式没有 kind/channel：保留既有“当正文”的行为，但留下原始事件证据。
+    console.debug('[outbound] stream.delta 无通道标识，按老格式当正文', raw);
+  }
+
   if (AGUI_TYPES.has(type)) return raw as AgUiEvent;
   const mapped = ENGINE_TO_AGUI[type];
   if (!mapped) return { ...raw, type: 'CUSTOM' };
@@ -99,6 +149,11 @@ export function normalizeEvent(raw: Record<string, unknown>): AgUiEvent {
     return { ...raw, type: mapped, delta };
   }
   return { ...raw, type: mapped };
+}
+
+/** 正文是否值得投递：不能是空白，也不能只有标点/符号。 */
+function hasDeliverableText(text: string): boolean {
+  return /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text);
 }
 
 /**
@@ -120,13 +175,28 @@ export class RunAggregator {
       case 'TEXT_MESSAGE_CONTENT':
         if (typeof event.delta === 'string') this.text += event.delta;
         return { done: false };
-      case 'RUN_FINISHED':
+      case 'RUN_FINISHED': {
+        // 引擎可能在 stream.done 里带完整文本（delta 缺失时兜底）
+        const text = this.text || (typeof event['text'] === 'string' ? event['text'] : '');
+        if (!hasDeliverableText(text)) {
+          // 只思考不出答案 / 仅标点：不投递，避免房间里出现空消息。
+          console.warn('[outbound] RUN_FINISHED 正文为空或仅标点，跳过投递', {
+            runId: this.runId || (typeof event.runId === 'string' ? event.runId : ''),
+            textLength: text.length,
+          });
+          return {
+            done: true,
+            text: '',
+            runId: this.runId || (typeof event.runId === 'string' ? event.runId : ''),
+            suppressed: true,
+          };
+        }
         return {
           done: true,
-          // 引擎可能在 stream.done 里带完整文本（delta 缺失时兜底）
-          text: this.text || (typeof event['text'] === 'string' ? event['text'] : ''),
+          text,
           runId: this.runId || (typeof event.runId === 'string' ? event.runId : ''),
         };
+      }
       case 'RUN_ERROR':
         return {
           done: true,
