@@ -58,3 +58,14 @@ CREATE TABLE IF NOT EXISTS matrix_gw.audit_log (
 
 CREATE INDEX IF NOT EXISTS audit_log_at_idx ON matrix_gw.audit_log (at DESC);
 CREATE INDEX IF NOT EXISTS audit_log_sender_idx ON matrix_gw.audit_log (sender_mxid, at DESC);
+
+-- DM 房间映射：(agent, target mxid) → DM room_id；room_id 唯一，防一间房被两个映射复用
+CREATE TABLE IF NOT EXISTS matrix_gw.dm_room_map (
+  agent_id     text NOT NULL,
+  target_mxid  text NOT NULL,
+  room_id      text NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (agent_id, target_mxid)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS dm_room_map_room_idx ON matrix_gw.dm_room_map (room_id);

@@ -65,6 +65,47 @@ describe('出站游标', () => {
   });
 });
 
+describe('DM 房间映射', () => {
+  it('未命中返回 null', async () => {
+    const s = createMemoryStore();
+    expect(await s.getDmRoom('dsh-pilot', '@u:hs')).toBeNull();
+  });
+
+  it('写入后命中同一行', async () => {
+    const s = createMemoryStore();
+    await s.putDmRoom({ agentId: 'dsh-pilot', targetMxid: '@u:hs', roomId: '!dm:hs' });
+    expect(await s.getDmRoom('dsh-pilot', '@u:hs')).toMatchObject({
+      agentId: 'dsh-pilot',
+      targetMxid: '@u:hs',
+      roomId: '!dm:hs',
+    });
+  });
+
+  it('同键重复写覆盖 room_id', async () => {
+    const s = createMemoryStore();
+    await s.putDmRoom({ agentId: 'dsh-pilot', targetMxid: '@u:hs', roomId: '!dm1:hs' });
+    await s.putDmRoom({ agentId: 'dsh-pilot', targetMxid: '@u:hs', roomId: '!dm2:hs' });
+    expect((await s.getDmRoom('dsh-pilot', '@u:hs'))?.roomId).toBe('!dm2:hs');
+    expect(await s.listDmRooms?.()).toHaveLength(1);
+  });
+
+  it('不同 target 互不影响', async () => {
+    const s = createMemoryStore();
+    await s.putDmRoom({ agentId: 'dsh-pilot', targetMxid: '@u:hs', roomId: '!dm1:hs' });
+    await s.putDmRoom({ agentId: 'dsh-pilot', targetMxid: '@v:hs', roomId: '!dm2:hs' });
+    expect((await s.getDmRoom('dsh-pilot', '@u:hs'))?.roomId).toBe('!dm1:hs');
+    expect((await s.getDmRoom('dsh-pilot', '@v:hs'))?.roomId).toBe('!dm2:hs');
+  });
+
+  it('不同 agent 互不影响', async () => {
+    const s = createMemoryStore();
+    await s.putDmRoom({ agentId: 'dsh-pilot', targetMxid: '@u:hs', roomId: '!dm1:hs' });
+    await s.putDmRoom({ agentId: 'dsh-crew', targetMxid: '@u:hs', roomId: '!dm2:hs' });
+    expect((await s.getDmRoom('dsh-pilot', '@u:hs'))?.roomId).toBe('!dm1:hs');
+    expect((await s.getDmRoom('dsh-crew', '@u:hs'))?.roomId).toBe('!dm2:hs');
+  });
+});
+
 describe('PG 实现的安全边界', () => {
   it('非法 schema 名拒绝连接', async () => {
     await expect(createPgStore('postgres://x', 'bad;drop')).rejects.toThrow(/schema/);
@@ -77,5 +118,11 @@ describe('建表脚本', () => {
     expect(sql).toContain('CREATE SCHEMA IF NOT EXISTS tenant_a');
     expect(sql).toContain('tenant_a.processed_events');
     expect(sql).not.toContain('matrix_gw');
+  });
+
+  it('包含 dm_room_map 表与 room_id 唯一索引', () => {
+    const sql = buildSchemaSql('matrix_gw');
+    expect(sql).toContain('dm_room_map');
+    expect(sql).toContain('dm_room_map_room_idx');
   });
 });
