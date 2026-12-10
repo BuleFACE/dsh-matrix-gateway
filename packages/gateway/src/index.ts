@@ -4,13 +4,14 @@ import { GatewayApp } from './app.js';
 import type { InboundEnvelope } from './bus.js';
 import { describeConfig, loadConfig, type GatewayConfig } from './config.js';
 import { createDmRoomPrimitives } from './dm-room.js';
-import { createDmService } from './dm-service.js';
+import { createDmService, type DmService } from './dm-service.js';
 import { createAppServiceServer } from './http.js';
 import { createInternalServer } from './internal-http.js';
 import { ensureConfiguredIdentities } from './identity.js';
 import { MatrixSender } from './matrix.js';
 import { Metrics } from './metrics.js';
 import { createNatsPublisher } from './nats.js';
+import { createNotifyService, type NotifyService } from './notify-service.js';
 import { PlatformClient } from './platform.js';
 import { createMatrixRoomDirectory } from './room.js';
 import { createPgStore } from './store.js';
@@ -25,7 +26,7 @@ export type { AgUiEvent, AgUiEventType, C7ClientOptions } from './outbound.js';
 export { C7Stream, normalizeEvent, RunAggregator } from './outbound.js';
 export type { MatrixEvent, MatrixTransaction } from './http.js';
 export { createAppServiceServer } from './http.js';
-export type { SessionRow, Store } from './store.js';
+export type { SessionRow, Store, NotifyTaskRow, NotifyTaskStatus, CreateNotifyTaskInput } from './store.js';
 export { createMemoryStore, createPgStore, sessionMapKey } from './store.js';
 export { PlatformClient, SessionBusyError } from './platform.js';
 export { createMatrixRoomDirectory, type RoomDirectory, type RoomFacts } from './room.js';
@@ -46,6 +47,20 @@ export {
   type DmServiceDeps,
   type DmService,
 } from './dm-service.js';
+export {
+  createNotifyService,
+  NotifyError,
+  truncateCodePoints,
+  NOTIFY_MAX_TARGETS,
+  NOTIFY_DEFAULT_TTL_HOURS,
+  NOTIFY_MAX_TTL_HOURS,
+  NOTIFY_REPLY_TEXT_LIMIT,
+  type NotifyService,
+  type NotifyServiceDeps,
+  type NotifyBatchInput,
+  type NotifyBatchResult,
+  type NotifyStatusResult,
+} from './notify-service.js';
 export { createDmRoomPrimitives, type DmRoomPrimitives } from './dm-room.js';
 export { AS_LOCALPART, assertAsLocalpart, resolveSenderMxid } from './mxid.js';
 export {
@@ -131,6 +146,41 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     log,
   });
 
+  // 内部端口与通知服务只在显式配置 GW_INTERNAL_TOKEN 时创建；不启用时链路保持旧行为。
+  let dm: DmService | undefined;
+  let notifyService: NotifyService | undefined;
+  if (config.internal.token !== undefined) {
+    const rooms = createDmRoomPrimitives({
+      homeserverUrl: config.matrix.homeserverUrl,
+      asToken: config.matrix.asToken,
+      serverName: config.matrix.serverName,
+      log,
+    });
+    const sender = new MatrixSender({
+      baseUrl: config.matrix.homeserverUrl,
+      asToken: config.matrix.asToken,
+      serverName: config.matrix.serverName,
+      senderLocalpart: config.matrix.senderLocalpart,
+    });
+    dm = createDmService({
+      store,
+      rooms,
+      sender,
+      allowlist: config.internal.allowlist,
+      serverName: config.matrix.serverName,
+      agents: config.agents,
+      maxChars: config.internal.dmMaxChars,
+      log,
+    });
+    notifyService = createNotifyService({
+      store,
+      dm,
+      agents: config.agents,
+      maxChars: config.internal.dmMaxChars,
+      log,
+    });
+  }
+
   const app = new GatewayApp({
     config,
     store,
@@ -140,6 +190,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     rng: createCryptoRng(),
     log,
     metrics,
+    ...(notifyService ? { notify: notifyService } : {}),
   });
 
   // /metrics 单独一个端口，不污染 AS 事务入口
@@ -159,33 +210,19 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
   // 内部 DM 端口：仅在显式配置 GW_INTERNAL_TOKEN 时启用；未设置 fail-closed 不监听。
   let internal: ReturnType<typeof createInternalServer> | undefined;
   if (config.internal.token !== undefined) {
-    const rooms = createDmRoomPrimitives({
-      homeserverUrl: config.matrix.homeserverUrl,
-      asToken: config.matrix.asToken,
-      serverName: config.matrix.serverName,
-      log,
-    });
-    const sender = new MatrixSender({
-      baseUrl: config.matrix.homeserverUrl,
-      asToken: config.matrix.asToken,
-      serverName: config.matrix.serverName,
-      senderLocalpart: config.matrix.senderLocalpart,
-    });
-    const dm = createDmService({
-      store,
-      rooms,
-      sender,
-      allowlist: config.internal.allowlist,
-      serverName: config.matrix.serverName,
-      agents: config.agents,
-      maxChars: config.internal.dmMaxChars,
-      log,
-    });
+    const internalDm = dm;
+    const internalNotify = notifyService;
+    if (!internalDm || !internalNotify) throw new Error('内部服务未初始化');
     internal = createInternalServer({
       host: config.http.host,
       port: config.internal.port,
       token: config.internal.token,
-      handlers: dm,
+      handlers: {
+        ensureDm: (input) => internalDm.ensureDm(input),
+        sendMessage: (input) => internalDm.sendMessage(input),
+        notifyBatch: (input) => internalNotify.notifyBatch(input),
+        getNotifyStatus: (input) => internalNotify.getStatus(input),
+      },
       log,
     });
     try {

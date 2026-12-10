@@ -316,12 +316,17 @@ function sendRecords(): FakeHsRecord[] {
 
 describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 MCP 子进程）', () => {
   it(
-    'tools/list 只有 im_open_dm、im_send_message，且 inputSchema additionalProperties:false',
+    'tools/list 含 im_open_dm、im_send_message、im_notify_batch、im_notification_status，且 inputSchema additionalProperties:false',
     async () => {
       const result = (await pilot.request('tools/list')) as {
         tools: Array<{ name: string; inputSchema: { additionalProperties: boolean } }>;
       };
-      expect(result.tools.map((t) => t.name)).toEqual(['im_open_dm', 'im_send_message']);
+      expect(result.tools.map((t) => t.name)).toEqual([
+        'im_open_dm',
+        'im_send_message',
+        'im_notify_batch',
+        'im_notification_status',
+      ]);
       for (const tool of result.tools) {
         expect(tool.inputSchema.additionalProperties).toBe(false);
       }

@@ -5,12 +5,15 @@ import {
   GatewayUnreachableError,
   type EnsureDmResult,
   type GatewayPort,
+  type NotifyBatchRequest,
+  type NotifyBatchResult,
+  type NotificationStatusResult,
   type SendMessageResult,
 } from '../src/gateway-client.js';
 import { runServer, type McpServerOptions } from '../src/mcp.js';
 
 interface RecordedCall {
-  readonly op: 'ensure' | 'send';
+  readonly op: 'ensure' | 'send' | 'notify' | 'status';
   readonly body: Record<string, unknown>;
 }
 
@@ -31,6 +34,19 @@ class FakeGateway implements GatewayPort {
       created: true,
       textLength: 2,
     });
+  notifyImpl: (input: NotifyBatchRequest) => Promise<NotifyBatchResult> = async (input) => ({
+    batchId: 'ntf-20261211103000-a1b2c3d4',
+    expiresAt: '2026-12-12T10:30:00.000Z',
+    items: input.targets.map((target, index) => ({
+      targetMxid: target,
+      status: 'sent' as const,
+      eventId: `$n${index}`,
+    })),
+  });
+  statusImpl: (batchId: string) => Promise<NotificationStatusResult> = async (batchId) => ({
+    batchId,
+    items: [],
+  });
 
   async ensureDm(target: string): Promise<EnsureDmResult> {
     this.calls.push({ op: 'ensure', body: { agentId: 'dsh-pilot', targetMxid: target } });
@@ -43,6 +59,16 @@ class FakeGateway implements GatewayPort {
       body: { agentId: 'dsh-pilot', targetMxid: target, text, txnId },
     });
     return this.sendImpl(target, text, txnId);
+  }
+
+  async notifyBatch(input: NotifyBatchRequest): Promise<NotifyBatchResult> {
+    this.calls.push({ op: 'notify', body: { ...input } });
+    return this.notifyImpl(input);
+  }
+
+  async getNotificationStatus(batchId: string): Promise<NotificationStatusResult> {
+    this.calls.push({ op: 'status', body: { batchId } });
+    return this.statusImpl(batchId);
   }
 }
 
@@ -123,12 +149,17 @@ describe('im-mcp 协议往返', () => {
     await h.server;
   });
 
-  it('tools/list 固定两个工具，inputSchema 均 additionalProperties:false', async () => {
+  it('tools/list 固定四个工具，inputSchema 均 additionalProperties:false', async () => {
     const h = await makeHarness();
     send(h, { jsonrpc: '2.0', id: 4, method: 'tools/list' });
     const res = await nextLine(h);
     const tools = (res.result as Record<string, unknown>).tools as Array<Record<string, unknown>>;
-    expect(tools.map((t) => t.name)).toEqual(['im_open_dm', 'im_send_message']);
+    expect(tools.map((t) => t.name)).toEqual([
+      'im_open_dm',
+      'im_send_message',
+      'im_notify_batch',
+      'im_notification_status',
+    ]);
     for (const tool of tools) {
       const schema = tool.inputSchema as Record<string, unknown>;
       expect(schema.additionalProperties).toBe(false);
@@ -186,6 +217,126 @@ describe('im-mcp 协议往返', () => {
     expect(String(call.body.txnId)).toMatch(/^mcp-/);
     expect(call.body).not.toHaveProperty('agent_id');
     expect(call.body).not.toHaveProperty('sender');
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_notify_batch 成功：映射 batch_id / expires_at / items，身份不来自参数', async () => {
+    const h = await makeHarness();
+    send(h, {
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: {
+        name: 'im_notify_batch',
+        arguments: {
+          targets: ['@demo2:hs', '@demo3:hs'],
+          text: '明早 9:00 开会',
+          ttl_hours: 24,
+          tag: 'meeting',
+          agent_id: 'evil',
+        },
+      },
+    });
+    const res = await nextLine(h);
+    expect((res.result as Record<string, unknown>).isError).toBe(false);
+    expect(callPayload(res)).toEqual({
+      batch_id: 'ntf-20261211103000-a1b2c3d4',
+      expires_at: '2026-12-12T10:30:00.000Z',
+      items: [
+        { target_mxid: '@demo2:hs', status: 'sent', event_id: '$n0' },
+        { target_mxid: '@demo3:hs', status: 'sent', event_id: '$n1' },
+      ],
+    });
+    const call = h.gateway.calls[0]!;
+    expect(call.op).toBe('notify');
+    expect(call.body).toMatchObject({
+      targets: ['@demo2:hs', '@demo3:hs'],
+      text: '明早 9:00 开会',
+      ttlHours: 24,
+      tag: 'meeting',
+    });
+    expect(call.body).not.toHaveProperty('agent_id');
+    expect(call.body).not.toHaveProperty('agentId');
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_notify_batch 参数校验：空 targets / 超 20 / 空 text / 超长 / 非法 ttl 都不打网关', async () => {
+    const h = await makeHarness(10);
+    const cases: Array<{ id: number; args: Record<string, unknown>; code: string }> = [
+      { id: 9, args: { targets: [], text: 'hi' }, code: 'INVALID_INPUT' },
+      { id: 10, args: { targets: Array.from({ length: 21 }, (_, i) => `@u${i}:hs`), text: 'hi' }, code: 'INVALID_INPUT' },
+      { id: 11, args: { targets: ['@u:hs'], text: '   ' }, code: 'INVALID_INPUT' },
+      { id: 12, args: { targets: ['@u:hs'], text: '12345678901' }, code: 'TEXT_TOO_LONG' },
+      { id: 13, args: { targets: ['@u:hs'], text: 'hi', ttl_hours: 0 }, code: 'INVALID_INPUT' },
+      { id: 14, args: { targets: ['@u:hs', ''], text: 'hi' }, code: 'INVALID_INPUT' },
+    ];
+    for (const item of cases) {
+      send(h, {
+        jsonrpc: '2.0',
+        id: item.id,
+        method: 'tools/call',
+        params: { name: 'im_notify_batch', arguments: item.args },
+      });
+      const res = await nextLine(h);
+      expect((res.result as Record<string, unknown>).isError).toBe(true);
+      expect(callPayload(res)).toMatchObject({ error: { code: item.code } });
+    }
+    expect(h.gateway.calls).toHaveLength(0);
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_notification_status 成功：映射 replied 原文与时间', async () => {
+    const h = await makeHarness();
+    h.gateway.statusImpl = async (batchId) => ({
+      batchId,
+      items: [
+        {
+          targetMxid: '@demo2:hs',
+          status: 'replied',
+          eventId: '$n0',
+          replyText: '收到',
+          repliedAt: '2026-12-11T02:00:00.000Z',
+          expiresAt: '2026-12-12T10:30:00.000Z',
+        },
+        {
+          targetMxid: '@demo3:hs',
+          status: 'expired',
+          expiresAt: '2026-12-12T10:30:00.000Z',
+        },
+      ],
+    });
+    send(h, {
+      jsonrpc: '2.0',
+      id: 15,
+      method: 'tools/call',
+      params: { name: 'im_notification_status', arguments: { batch_id: 'ntf-1' } },
+    });
+    const res = await nextLine(h);
+    expect((res.result as Record<string, unknown>).isError).toBe(false);
+    expect(callPayload(res)).toEqual({
+      batch_id: 'ntf-1',
+      items: [
+        {
+          target_mxid: '@demo2:hs',
+          status: 'replied',
+          event_id: '$n0',
+          reply_text: '收到',
+          replied_at: '2026-12-11T02:00:00.000Z',
+          expires_at: '2026-12-12T10:30:00.000Z',
+        },
+        {
+          target_mxid: '@demo3:hs',
+          status: 'expired',
+          expires_at: '2026-12-12T10:30:00.000Z',
+        },
+      ],
+    });
+    const call = h.gateway.calls[0]!;
+    expect(call.op).toBe('status');
+    expect(call.body).toEqual({ batchId: 'ntf-1' });
     h.input.end();
     await h.server;
   });

@@ -40,6 +40,35 @@ export interface DmRoomRow {
   readonly roomId: string;
 }
 
+/** notify_task 行；expired 只在查询时按 expires_at 计算，不落库。 */
+export type NotifyTaskStatus = 'sent' | 'replied' | 'failed' | 'expired';
+
+export interface NotifyTaskRow {
+  readonly id: number;
+  readonly batchId: string;
+  readonly agentId: string;
+  readonly targetMxid: string;
+  readonly roomId: string;
+  readonly eventId?: string;
+  readonly requestText: string;
+  readonly status: NotifyTaskStatus;
+  readonly failCode?: string;
+  readonly replyText?: string;
+  readonly replyEventId?: string;
+  readonly repliedAt?: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
+export interface CreateNotifyTaskInput {
+  readonly batchId: string;
+  readonly agentId: string;
+  readonly targetMxid: string;
+  readonly roomId: string;
+  readonly requestText: string;
+  readonly ttlHours: number;
+}
+
 export interface Store {
   /** 返回 true 表示首次见到；false 表示重复投递。 */
   markProcessed(input: { eventId: string; roomId: string; senderMxid: string }): Promise<boolean>;
@@ -58,6 +87,21 @@ export interface Store {
   putDmRoom(row: DmRoomRow): Promise<void>;
   /** 仅内存实现提供，测试与本地排查用。 */
   listDmRooms?(): Promise<readonly DmRoomRow[]>;
+  /** 新建一条待确认通知；expires_at 由存储层按 now() + ttlHours 计算。 */
+  createNotifyTask(input: CreateNotifyTaskInput): Promise<NotifyTaskRow>;
+  /** 发送成功后回填 event_id；行仍保持 sent。 */
+  markNotifyTaskSent(input: { id: number; eventId: string }): Promise<void>;
+  /** 发送失败后置 failed + fail_code；行保留，便于状态查询。 */
+  markNotifyTaskFailed(input: { id: number; failCode: string }): Promise<void>;
+  /** 按 batch 取全部行；status=sent 且已过期时返回 expired（不落库）。 */
+  listNotifyTasksByBatch(batchId: string): Promise<readonly NotifyTaskRow[]>;
+  /** 命中房间+人的最新 sent 行并置 replied；同一 reply_event_id 只成功一次。 */
+  markNotifyReplied(input: {
+    roomId: string;
+    targetMxid: string;
+    replyText: string;
+    replyEventId: string;
+  }): Promise<NotifyTaskRow | null>;
   getCursor(sessionId: string): Promise<number>;
   setCursor(sessionId: string, cursor: number): Promise<void>;
   writeAudit(entry: AuditEntry): Promise<void>;
@@ -86,7 +130,10 @@ export function createMemoryStore(): Store {
   const dmRooms = new Map<string, DmRoomRow>();
   const cursors = new Map<string, number>();
   const audit: AuditEntry[] = [];
+  const notifyTasks: NotifyTaskRow[] = [];
+  let notifySeq = 1;
   const dmKey = (agentId: string, targetMxid: string) => `${agentId}|${targetMxid}`;
+  const copyNotify = (row: NotifyTaskRow): NotifyTaskRow => ({ ...row });
   return {
     async markProcessed({ eventId }) {
       if (processed.has(eventId)) return false;
@@ -120,6 +167,64 @@ export function createMemoryStore(): Store {
     async listDmRooms() {
       return [...dmRooms.values()];
     },
+    async createNotifyTask(input) {
+      const now = new Date();
+      const row: NotifyTaskRow = {
+        id: notifySeq++,
+        batchId: input.batchId,
+        agentId: input.agentId,
+        targetMxid: input.targetMxid,
+        roomId: input.roomId,
+        requestText: input.requestText,
+        status: 'sent',
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + input.ttlHours * 3_600_000).toISOString(),
+      };
+      notifyTasks.push(row);
+      return copyNotify(row);
+    },
+    async markNotifyTaskSent({ id, eventId }) {
+      const index = notifyTasks.findIndex((item) => item.id === id);
+      if (index >= 0) {
+        notifyTasks[index] = { ...notifyTasks[index]!, eventId };
+      }
+    },
+    async markNotifyTaskFailed({ id, failCode }) {
+      const index = notifyTasks.findIndex((item) => item.id === id);
+      if (index >= 0) {
+        const row = notifyTasks[index]!;
+        notifyTasks[index] = { ...row, status: 'failed', failCode };
+      }
+    },
+    async listNotifyTasksByBatch(batchId) {
+      return notifyTasks
+        .filter((row) => row.batchId === batchId)
+        .sort((a, b) => a.id - b.id)
+        .map((row) =>
+          copyNotify({
+            ...row,
+            status: row.status === 'sent' && Date.parse(row.expiresAt) < Date.now() ? 'expired' : row.status,
+          }),
+        );
+    },
+    async markNotifyReplied({ roomId, targetMxid, replyText, replyEventId }) {
+      if (notifyTasks.some((row) => row.replyEventId === replyEventId)) return null;
+      const candidates = notifyTasks
+        .filter((row) => row.roomId === roomId && row.targetMxid === targetMxid && row.status === 'sent')
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id - a.id);
+      const latest = candidates[0];
+      if (!latest) return null;
+      const updated: NotifyTaskRow = {
+        ...latest,
+        status: 'replied',
+        replyText,
+        replyEventId,
+        repliedAt: new Date().toISOString(),
+      };
+      const index = notifyTasks.findIndex((row) => row.id === latest.id);
+      notifyTasks[index] = updated;
+      return copyNotify(updated);
+    },
     async getCursor(sessionId) {
       return cursors.get(sessionId) ?? 0;
     },
@@ -139,6 +244,27 @@ export function createMemoryStore(): Store {
 export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<Store> {
   if (!SCHEMA_NAME.test(schema)) throw new Error(`非法 schema 名：${schema}`);
   const pool = new pg.Pool({ connectionString: url, max: 8 });
+
+  const toIso = (value: unknown): string =>
+    value instanceof Date ? value.toISOString() : String(value ?? '');
+  const notifyFromRow = (row: any): NotifyTaskRow => ({
+    id: Number(row.id),
+    batchId: String(row.batch_id),
+    agentId: String(row.agent_id),
+    targetMxid: String(row.target_mxid),
+    roomId: String(row.room_id),
+    ...(row.event_id !== null && row.event_id !== undefined ? { eventId: String(row.event_id) } : {}),
+    requestText: String(row.request_text),
+    status: row.status as NotifyTaskStatus,
+    ...(row.fail_code !== null && row.fail_code !== undefined ? { failCode: String(row.fail_code) } : {}),
+    ...(row.reply_text !== null && row.reply_text !== undefined ? { replyText: String(row.reply_text) } : {}),
+    ...(row.reply_event_id !== null && row.reply_event_id !== undefined
+      ? { replyEventId: String(row.reply_event_id) }
+      : {}),
+    ...(row.replied_at !== null && row.replied_at !== undefined ? { repliedAt: toIso(row.replied_at) } : {}),
+    createdAt: toIso(row.created_at),
+    expiresAt: toIso(row.expires_at),
+  });
 
   // 建表是幂等 DDL（IF NOT EXISTS），启动即自检，避免首条消息才发现缺表。
   try {
@@ -247,6 +373,72 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
            SET room_id = EXCLUDED.room_id, updated_at = now()`,
         [row.agentId, row.targetMxid, row.roomId],
       );
+    },
+
+    async createNotifyTask(input) {
+      const res = await pool.query(
+        `INSERT INTO ${schema}.notify_task
+           (batch_id, agent_id, target_mxid, room_id, request_text, expires_at)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6::int))
+         RETURNING id, batch_id, agent_id, target_mxid, room_id, event_id, request_text, status,
+                   fail_code, reply_text, reply_event_id, replied_at, created_at, expires_at`,
+        [input.batchId, input.agentId, input.targetMxid, input.roomId, input.requestText, input.ttlHours],
+      );
+      return notifyFromRow(res.rows[0]);
+    },
+
+    async markNotifyTaskSent({ id, eventId }) {
+      await pool.query(`UPDATE ${schema}.notify_task SET event_id = $2 WHERE id = $1`, [id, eventId]);
+    },
+
+    async markNotifyTaskFailed({ id, failCode }) {
+      await pool.query(
+        `UPDATE ${schema}.notify_task SET status = 'failed', fail_code = $2 WHERE id = $1`,
+        [id, failCode],
+      );
+    },
+
+    async listNotifyTasksByBatch(batchId) {
+      const res = await pool.query(
+        `SELECT id, batch_id, agent_id, target_mxid, room_id, event_id, request_text,
+                CASE WHEN status = 'sent' AND expires_at < now() THEN 'expired' ELSE status END AS status,
+                fail_code, reply_text, reply_event_id, replied_at, created_at, expires_at
+           FROM ${schema}.notify_task
+          WHERE batch_id = $1
+          ORDER BY id ASC`,
+        [batchId],
+      );
+      return res.rows.map(notifyFromRow);
+    },
+
+    async markNotifyReplied({ roomId, targetMxid, replyText, replyEventId }) {
+      try {
+        const res = await pool.query(
+          `WITH candidate AS (
+             SELECT id FROM ${schema}.notify_task
+              WHERE room_id = $1 AND target_mxid = $2 AND status = 'sent'
+              ORDER BY created_at DESC, id DESC
+              LIMIT 1
+           )
+           UPDATE ${schema}.notify_task n
+              SET status = 'replied', reply_text = $3, reply_event_id = $4, replied_at = now()
+             FROM candidate c
+            WHERE n.id = c.id
+              AND NOT EXISTS (
+                SELECT 1 FROM ${schema}.notify_task x WHERE x.reply_event_id = $4
+              )
+           RETURNING n.id, n.batch_id, n.agent_id, n.target_mxid, n.room_id, n.event_id,
+                     n.request_text, n.status, n.fail_code, n.reply_text, n.reply_event_id,
+                     n.replied_at, n.created_at, n.expires_at`,
+          [roomId, targetMxid, replyText, replyEventId],
+        );
+        const row = res.rows[0];
+        return row ? notifyFromRow(row) : null;
+      } catch (err) {
+        // 并发下同一 reply_event_id 可能撞唯一索引；视为未命中，不阻断入站。
+        if ((err as { code?: string }).code === '23505') return null;
+        throw err;
+      }
     },
 
     async getCursor(sessionId) {

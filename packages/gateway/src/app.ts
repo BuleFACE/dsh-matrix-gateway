@@ -3,6 +3,7 @@ import { buildInboundEnvelope, inboundSubject, type InboundEnvelope, type Publis
 import type { AgentSpec, GatewayConfig } from './config.js';
 import { composeTurnText, parseMatrixAttachments } from './files.js';
 import type { MatrixEvent } from './http.js';
+import type { NotifyService } from './notify-service.js';
 import type { PlatformClient } from './platform.js';
 import type { RoomDirectory, RoomFacts } from './room.js';
 import { agentMxid, bodyMentionedAgents, eligibleAgents, mentionedAgents, uniqueDmAgent } from './routing.js';
@@ -27,6 +28,8 @@ export interface GatewayAppDeps {
   readonly clock?: Clock;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
   readonly metrics?: { inc(name: string, labels?: Record<string, string>, delta?: number): void };
+  /** MG-12：通知回执打标；未接线时不影响入站链路。 */
+  readonly notify?: Pick<NotifyService, 'markReplied'>;
 }
 
 /** 线程/私聊里发这些词即视为取消当前 run。 */
@@ -197,6 +200,26 @@ export class GatewayApp {
     }
   }
 
+  /** 通知回执：按房间+回复人打标；失败只记日志，绝不阻断 turn 发布。 */
+  private async markNotifyReply(event: MatrixEvent, content: Record<string, unknown>): Promise<void> {
+    if (!this.deps.notify) return;
+    const body = typeof content['body'] === 'string' ? content['body'] : '';
+    try {
+      await this.deps.notify.markReplied({
+        roomId: event.room_id,
+        targetMxid: event.sender,
+        replyText: body,
+        replyEventId: event.event_id,
+      });
+    } catch (err) {
+      // 不打印正文；只记事件与错误，供分诊。
+      this.deps.log?.('通知回执打标失败', {
+        eventId: event.event_id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   async handleTransaction(_txnId: string, events: readonly MatrixEvent[]): Promise<void> {
     for (const event of events) {
       try {
@@ -241,6 +264,8 @@ export class GatewayApp {
     }
 
     const content = event.content ?? {};
+    // 落点必须在 routeAgent 之前：被通知人回「收到」不 @ 智能体也要能打标。
+    await this.markNotifyReply(event, content);
     const relates = content['m.relates_to'];
     const threadRoot =
       relates && typeof relates === 'object' && typeof (relates as Record<string, unknown>)['event_id'] === 'string'

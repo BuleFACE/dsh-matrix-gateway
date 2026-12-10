@@ -1,12 +1,15 @@
 import { createServer, type Server } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { NotifyBatchInput, NotifyBatchResult, NotifyStatusResult } from './notify-service.js';
 
 /**
- * 网关内部 HTTP 端口（IM DM 主动消息壳）。
+ * 网关内部 HTTP 端口（IM DM 主动消息壳 + 通知回执）。
  *
- * 契约见 docs/09-MG-09-IM-DM主动消息壳批次.md §3.2：
- * 仅三条白名单路由，不做任何按路径转发的通用代理；业务由注入的 handlers 完成。
- * 令牌由调用方注入，本模块不读取任何环境变量。
+ * 契约见 docs/09-MG-09-IM-DM主动消息壳批次.md §3.2 与 MG-12 派单：
+ * - 仅白名单路由，不做任何按路径转发的通用代理；
+ * - 旧三条路由（healthz / dm/ensure / messages）行为与错误码保持不变；
+ * - 新增 POST /internal/im/notify 与 GET /internal/im/notify/:batchId；
+ * - 令牌由调用方注入，本模块不读取任何环境变量。
  */
 
 export interface InternalHandlers {
@@ -27,6 +30,10 @@ export interface InternalHandlers {
     created: boolean;
     textLength: number;
   }>;
+  /** MG-12：批量通知；未接线时调用会 500，不影响旧路由。 */
+  notifyBatch?(input: NotifyBatchInput): Promise<NotifyBatchResult>;
+  /** MG-12：按 batch 查询回执；agentId 只允许查自己的批次。 */
+  getNotifyStatus?(input: { agentId: string; batchId: string }): Promise<NotifyStatusResult>;
 }
 
 export interface InternalApiError {
@@ -41,8 +48,10 @@ export interface InternalServerOptions {
   port: number;
   token: string;
   handlers: InternalHandlers;
-  /** 请求体上限，缺省 64 KiB。 */
+  /** 旧路由请求体上限，缺省 64 KiB。 */
   maxBodyBytes?: number;
+  /** notify 路由请求体上限，缺省 512 KiB（20 × 4000 中文字节约 240 KB）。 */
+  notifyMaxBodyBytes?: number;
   log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -57,15 +66,53 @@ export function isInternalApiError(err: unknown): err is InternalApiError {
 }
 
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
+const DEFAULT_NOTIFY_MAX_BODY_BYTES = 512 * 1024;
 const MAX_ERROR_MESSAGE_CHARS = 200;
 
-type Route = 'healthz' | 'ensure' | 'messages';
+type Route = 'healthz' | 'ensure' | 'messages' | 'notify' | 'notifyStatus';
+
+interface MatchedRoute {
+  readonly route: Route;
+  readonly batchId?: string;
+}
 
 const ROUTES: Readonly<Record<string, Route>> = {
   'GET /internal/im/healthz': 'healthz',
   'POST /internal/im/dm/ensure': 'ensure',
   'POST /internal/im/messages': 'messages',
+  'POST /internal/im/notify': 'notify',
 };
+
+const NOTIFY_STATUS_PATH = /^\/internal\/im\/notify\/([^/]+)$/;
+
+function matchRoute(method: string, pathname: string): MatchedRoute | undefined {
+  const exact = ROUTES[`${method} ${pathname}`];
+  if (exact) return { route: exact };
+
+  if (method !== 'GET') return undefined;
+  const matched = NOTIFY_STATUS_PATH.exec(pathname);
+  if (!matched) return undefined;
+  let batchId: string;
+  try {
+    batchId = decodeURIComponent(matched[1] ?? '');
+  } catch {
+    return undefined;
+  }
+  if (batchId.trim().length === 0) return undefined;
+  return { route: 'notifyStatus', batchId };
+}
+
+class RequestBodyError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, status: number) {
+    super(code);
+    this.name = 'RequestBodyError';
+    this.code = code;
+    this.status = status;
+  }
+}
 
 function readBody(req: IncomingMessage, limit: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -78,7 +125,7 @@ function readBody(req: IncomingMessage, limit: number): Promise<string> {
       if (size > limit) {
         aborted = true;
         // 不 destroy：先把 413 写出去，剩余数据丢弃
-        reject(new Error('body_too_large'));
+        reject(new RequestBodyError('PAYLOAD_TOO_LARGE', 413));
         return;
       }
       chunks.push(chunk);
@@ -90,6 +137,27 @@ function readBody(req: IncomingMessage, limit: number): Promise<string> {
       if (!aborted) reject(err);
     });
   });
+}
+
+async function readJsonBody(req: IncomingMessage, limit: number): Promise<Record<string, unknown>> {
+  let raw: string;
+  try {
+    raw = await readBody(req, limit);
+  } catch (err) {
+    if (err instanceof RequestBodyError) throw err;
+    // 与旧实现一致：读流失败按 400 处理，不升级成 500。
+    throw new RequestBodyError('INVALID_INPUT', 400);
+  }
+  let parsed: unknown;
+  try {
+    parsed = raw ? (JSON.parse(raw) as unknown) : {};
+  } catch {
+    throw new RequestBodyError('INVALID_INPUT', 400);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new RequestBodyError('INVALID_INPUT', 400);
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -117,11 +185,6 @@ function sendError(
   sendJson(res, status, { error });
 }
 
-function asObject(value: unknown): Record<string, unknown> | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
-}
-
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
@@ -131,14 +194,14 @@ export function createInternalServer(options: InternalServerOptions): {
   close(): Promise<void>;
 } {
   const limit = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const notifyLimit = options.notifyMaxBodyBytes ?? DEFAULT_NOTIFY_MAX_BODY_BYTES;
   const log =
     options.log ?? ((msg: string, meta?: Record<string, unknown>) => console.log('[internal-http]', msg, meta ?? {}));
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const started = Date.now();
     const url = new URL(req.url ?? '/', 'http://localhost');
-    const routeKey = `${req.method ?? 'GET'} ${url.pathname}`;
-    const route = ROUTES[routeKey];
+    const matched = matchRoute(req.method ?? 'GET', url.pathname);
 
     const meta: Record<string, unknown> = { method: req.method ?? '', path: url.pathname };
     let status = 404;
@@ -152,14 +215,14 @@ export function createInternalServer(options: InternalServerOptions): {
     };
 
     try {
-      if (!route) {
+      if (!matched) {
         status = 404;
         sendError(res, 404, 'NOT_FOUND');
         finish();
         return;
       }
 
-      if (route !== 'healthz') {
+      if (matched.route !== 'healthz') {
         const presented = req.headers['x-internal-token'];
         const token = typeof presented === 'string' ? presented : undefined;
         if (!token || !timingSafeEqual(token, options.token)) {
@@ -170,38 +233,65 @@ export function createInternalServer(options: InternalServerOptions): {
         }
       }
 
-      if (route === 'healthz') {
+      if (matched.route === 'healthz') {
         status = 200;
         sendJson(res, 200, { ok: true, service: 'im-internal' });
         finish();
         return;
       }
 
-      let raw: string;
-      try {
-        raw = await readBody(req, limit);
-      } catch (err) {
-        const tooLarge = (err as Error).message === 'body_too_large';
-        status = tooLarge ? 413 : 400;
-        sendError(res, status, tooLarge ? 'PAYLOAD_TOO_LARGE' : 'INVALID_INPUT');
+      if (matched.route === 'notifyStatus') {
+        const agentId = url.searchParams.get('agentId')?.trim() ?? '';
+        if (!agentId) {
+          status = 400;
+          sendError(res, 400, 'INVALID_INPUT');
+          finish();
+          return;
+        }
+        if (!options.handlers.getNotifyStatus) throw new Error('notify status handler not configured');
+        const result = await options.handlers.getNotifyStatus({ agentId, batchId: matched.batchId ?? '' });
+        meta.agentId = agentId;
+        meta.batchId = result.batchId;
+        status = 200;
+        sendJson(res, 200, result);
         finish();
         return;
       }
 
-      let parsed: unknown;
-      try {
-        parsed = raw ? (JSON.parse(raw) as unknown) : {};
-      } catch {
-        status = 400;
-        sendError(res, 400, 'INVALID_INPUT');
-        finish();
-        return;
-      }
+      const bodyLimit = matched.route === 'notify' ? notifyLimit : limit;
+      const body = await readJsonBody(req, bodyLimit);
 
-      const body = asObject(parsed);
-      if (!body) {
-        status = 400;
-        sendError(res, 400, 'INVALID_INPUT');
+      if (matched.route === 'notify') {
+        const agentId = body.agentId;
+        const targets = body.targets;
+        const text = body.text;
+        const ttlHours = body.ttlHours;
+        const tag = body.tag;
+        if (
+          !isNonEmptyString(agentId) ||
+          !Array.isArray(targets) ||
+          !targets.every((item) => typeof item === 'string') ||
+          typeof text !== 'string' ||
+          (ttlHours !== undefined && (typeof ttlHours !== 'number' || !Number.isFinite(ttlHours))) ||
+          (tag !== undefined && typeof tag !== 'string')
+        ) {
+          status = 400;
+          sendError(res, 400, 'INVALID_INPUT');
+          finish();
+          return;
+        }
+        if (!options.handlers.notifyBatch) throw new Error('notify handler not configured');
+        const result = await options.handlers.notifyBatch({
+          agentId,
+          targets,
+          text,
+          ...(ttlHours === undefined ? {} : { ttlHours }),
+          ...(tag === undefined ? {} : { tag }),
+        });
+        meta.agentId = agentId;
+        meta.batchId = result.batchId;
+        status = 200;
+        sendJson(res, 200, result);
         finish();
         return;
       }
@@ -215,7 +305,7 @@ export function createInternalServer(options: InternalServerOptions): {
         return;
       }
 
-      if (route === 'ensure') {
+      if (matched.route === 'ensure') {
         const result = await options.handlers.ensureDm({ agentId, targetMxid });
         meta.agentId = result.agentId;
         meta.targetMxid = result.targetMxid;
@@ -252,7 +342,10 @@ export function createInternalServer(options: InternalServerOptions): {
       sendJson(res, 200, result);
       finish();
     } catch (err) {
-      if (isInternalApiError(err)) {
+      if (err instanceof RequestBodyError) {
+        status = err.status;
+        sendError(res, err.status, err.code);
+      } else if (isInternalApiError(err)) {
         status = err.status;
         sendError(res, err.status, err.code, err.message, err.detail);
       } else {
