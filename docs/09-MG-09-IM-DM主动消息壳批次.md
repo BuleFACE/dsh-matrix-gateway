@@ -93,6 +93,7 @@ listDmRooms?(): Promise<readonly DmRoomRow[]>;  // 仅内存实现，测试与�
 | `GW_INTERNAL_PORT` | gateway | `9002` | 内部端口；未设 `GW_INTERNAL_TOKEN` 则不监听 |
 | `GW_INTERNAL_TOKEN` | gateway + im-mcp | 无（必填才启用） | 内部令牌，≥24 字符，禁止与 AS/HS/platform token 复用 |
 | `IM_DM_ALLOWLIST` | gateway | 空 = 全拒 | 完整 mxid 列表，逗号或空白分隔；非法项启动即失败 |
+| `IM_DM_MAX_CHARS` | gateway | `4000` | 网关侧正文码点上限（服务端复核；im-mcp 侧另有客户端预检 `IM_MCP_MAX_CHARS`） |
 | `AGENT_ID` | im-mcp | 无（必填） | MCP 实例绑定的 agent；启动时校验存在于网关 `GW_AGENTS`（由 ensure 调用返回 404 兜底） |
 | `GW_INTERNAL_URL` | im-mcp | `http://matrix-gateway:9002` | 网关内部地址 |
 | `IM_MCP_MAX_CHARS` | im-mcp | `4000` | 客户端预检上限，服务端仍按 4000 复核 |
