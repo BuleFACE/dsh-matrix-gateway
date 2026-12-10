@@ -37,6 +37,12 @@ const AGENTS = [
   { id: 'dsh-ops', localpart: 'dsh-ops', displayName: '小运', rooms: [] },
 ];
 
+const AGENTS_WITH_PRESET = [
+  { id: 'dsh-pilot', localpart: 'dsh-pilot', displayName: '小豆', rooms: [], preset: 'ps_demo_pilot' },
+  AGENTS[1],
+  AGENTS[2],
+];
+
 function directoryOf(facts: RoomFacts = DM): RoomDirectory {
   return { async facts() { return facts; } };
 }
@@ -104,6 +110,29 @@ describe('入站编排', () => {
     expect(published[0]?.msgId).toBe('$1');
     expect(published[0]?.envelope.subjectRef).toBe('agent:dsh-pilot');
     expect(published[0]?.envelope.text).toBe('那个报告我看了\n数据好像不对\n你看下第三页');
+  });
+
+  it('GW_AGENTS 配了 preset：信封带 agentPreset', async () => {
+    const { app, clock, published } = await setup(DM, AGENTS_WITH_PRESET);
+    await app.handleEvent(evt('$preset-1', '你好'));
+    clock.advance(1300);
+    await tick();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.agentPreset).toBe('ps_demo_pilot');
+  });
+
+  it('GW_AGENTS 未配 preset：信封不带 agentPreset 键', async () => {
+    const { app, clock, published } = await setup(DM, AGENTS);
+    await app.handleEvent(evt('$preset-2', '你好'));
+    clock.advance(1300);
+    await tick();
+
+    expect(published).toHaveLength(1);
+    const envelope = published[0]?.envelope;
+    expect(envelope).toBeDefined();
+    if (!envelope) return;
+    expect('agentPreset' in envelope).toBe(false);
   });
 
   it('重复 event_id 只处理一次', async () => {

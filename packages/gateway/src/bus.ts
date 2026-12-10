@@ -56,6 +56,8 @@ export interface BuildEnvelopeInput {
   readonly userId: string;
   readonly agentId: string;
   readonly agentLocalpart?: string;
+  /** 该 agent 绑定的平台预设 id；空/缺省＝不带预设。 */
+  readonly agentPreset?: string;
   readonly roomId: string;
   readonly threadRoot: string;
   readonly senderMxid: string;
@@ -82,6 +84,7 @@ export function buildInboundEnvelope(input: BuildEnvelopeInput): InboundEnvelope
     orgId: input.orgId,
     subjectRef: `agent:${input.agentId}`,
     ...(input.agentLocalpart ? { agentLocalpart: input.agentLocalpart } : {}),
+    ...(input.agentPreset ? { agentPreset: input.agentPreset } : {}),
     matrix: {
       eventId: input.eventId,
       roomId: input.roomId,

@@ -336,7 +336,9 @@ export class GatewayApp {
     const agentId =
       agentFromBucket ?? this.lastAgent.get(turn.senderId) ?? this.deps.config.agents[0]?.id;
     if (!agentId) return;
-    const agentLocalpart = this.deps.config.agents.find((a) => a.id === agentId)?.localpart;
+    const agent = this.deps.config.agents.find((a) => a.id === agentId);
+    const agentLocalpart = agent?.localpart;
+    const agentPreset = agent?.preset;
 
     const mapKey = sessionMapKey(agentId, roomId, threadRoot, senderMxid);
 
@@ -361,6 +363,7 @@ export class GatewayApp {
       userId: senderMxid,
       agentId,
       ...(agentLocalpart ? { agentLocalpart } : {}),
+      ...(agentPreset ? { agentPreset } : {}),
       roomId,
       threadRoot,
       senderMxid,
