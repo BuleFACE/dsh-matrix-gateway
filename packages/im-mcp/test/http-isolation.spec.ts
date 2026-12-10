@@ -41,6 +41,16 @@ function makeGatewayFactory(overrides?: {
         textLength: text.length,
       };
     },
+    async notifyBatch(input) {
+      return {
+        batchId: 'ntf-20261211103000-a1b2c3d4',
+        expiresAt: '2026-12-12T10:30:00.000Z',
+        items: input.targets.map((targetMxid) => ({ targetMxid, status: 'sent' as const, eventId: '$n1' })),
+      };
+    },
+    async getNotificationStatus(batchId) {
+      return { batchId, items: [] };
+    },
   });
   return { calls, factory };
 }

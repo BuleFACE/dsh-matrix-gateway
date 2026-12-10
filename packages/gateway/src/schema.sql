@@ -69,3 +69,28 @@ CREATE TABLE IF NOT EXISTS matrix_gw.dm_room_map (
   PRIMARY KEY (agent_id, target_mxid)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS dm_room_map_room_idx ON matrix_gw.dm_room_map (room_id);
+
+-- MG-12 通知回执：每条「发给某人的待确认通知」一行
+CREATE TABLE IF NOT EXISTS matrix_gw.notify_task (
+  id             bigserial PRIMARY KEY,
+  batch_id       text        NOT NULL,
+  agent_id       text        NOT NULL,
+  target_mxid    text        NOT NULL,
+  room_id        text        NOT NULL,
+  event_id       text,
+  request_text   text        NOT NULL,
+  status         text        NOT NULL DEFAULT 'sent',
+  fail_code      text,
+  reply_text     text,
+  reply_event_id text,
+  replied_at     timestamptz,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  expires_at     timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notify_batch
+  ON matrix_gw.notify_task (batch_id, status);
+CREATE INDEX IF NOT EXISTS idx_notify_pending
+  ON matrix_gw.notify_task (room_id, target_mxid, status, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_notify_reply_event
+  ON matrix_gw.notify_task (reply_event_id) WHERE reply_event_id IS NOT NULL;

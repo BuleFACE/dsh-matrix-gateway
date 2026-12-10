@@ -91,6 +91,40 @@ export const TOOL_DEFS: ReadonlyArray<{
       required: ['target_mxid', 'text'],
     },
   },
+  {
+    name: 'im_notify_batch',
+    description:
+      '以本实例绑定的 agent 身份向 1-20 个目标批量发送通知，返回 batch_id 与每个目标的状态；单条正文不超过 IM_MCP_MAX_CHARS。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        targets: {
+          type: 'array',
+          description: '目标 Matrix 用户 ID 列表，1-20 个，自动去重',
+          items: { type: 'string' },
+          minItems: 1,
+          maxItems: 20,
+        },
+        text: { type: 'string', description: '通知正文' },
+        ttl_hours: { type: 'number', description: '回执有效期（小时），1-168，缺省 24', minimum: 1, maximum: 168 },
+        tag: { type: 'string', description: '仅备注，不参与判定' },
+      },
+      required: ['targets', 'text'],
+    },
+  },
+  {
+    name: 'im_notification_status',
+    description: '按 batch_id 查询本 agent 发出的通知回执：sent / replied / failed / expired。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        batch_id: { type: 'string', description: '批量通知返回的 batch_id' },
+      },
+      required: ['batch_id'],
+    },
+  },
 ];
 
 type ToolHandler = (
@@ -102,6 +136,8 @@ type ToolHandler = (
 const HANDLERS = new Map<string, ToolHandler>([
   ['im_open_dm', openDm],
   ['im_send_message', sendMessage],
+  ['im_notify_batch', notifyBatch],
+  ['im_notification_status', notificationStatus],
 ]);
 
 function nonEmptyString(value: unknown): string | null {
@@ -150,6 +186,82 @@ async function sendMessage(
     event_id: res.eventId,
     target_mxid: target,
     text_length: res.textLength,
+  };
+}
+
+async function notifyBatch(
+  args: Record<string, unknown>,
+  opts: McpServerOptions,
+): Promise<Record<string, unknown>> {
+  const rawTargets = args['targets'];
+  if (!Array.isArray(rawTargets) || rawTargets.length === 0 || rawTargets.length > 20) {
+    throw new McpHandlerError('INVALID_INPUT', 'targets must be an array of 1-20 items');
+  }
+  const targets: string[] = [];
+  for (const item of rawTargets) {
+    const target = nonEmptyString(item);
+    if (target === null) throw new McpHandlerError('INVALID_INPUT', 'each target must be a non-empty string');
+    targets.push(target);
+  }
+
+  const text = typeof args['text'] === 'string' ? args['text'] : null;
+  if (text === null || text.trim().length === 0) {
+    throw new McpHandlerError('INVALID_INPUT', 'text must be a non-empty string');
+  }
+  if ([...text].length > opts.maxChars) {
+    throw new McpHandlerError('TEXT_TOO_LONG', `text exceeds ${opts.maxChars} characters`);
+  }
+
+  const ttlRaw = args['ttl_hours'];
+  if (ttlRaw !== undefined) {
+    if (typeof ttlRaw !== 'number' || !Number.isInteger(ttlRaw) || ttlRaw < 1 || ttlRaw > 168) {
+      throw new McpHandlerError('INVALID_INPUT', 'ttl_hours must be an integer in 1-168');
+    }
+  }
+  const tag = args['tag'];
+  if (tag !== undefined && typeof tag !== 'string') {
+    throw new McpHandlerError('INVALID_INPUT', 'tag must be a string');
+  }
+
+  const res = await opts.gateway.notifyBatch({
+    targets,
+    text,
+    ...(ttlRaw === undefined ? {} : { ttlHours: ttlRaw }),
+    ...(tag === undefined ? {} : { tag }),
+  });
+  return {
+    batch_id: res.batchId,
+    expires_at: res.expiresAt,
+    items: res.items.map((item) => ({
+      target_mxid: item.targetMxid,
+      status: item.status,
+      ...(item.eventId === undefined ? {} : { event_id: item.eventId }),
+      ...(item.code === undefined ? {} : { code: item.code }),
+      ...(item.message === undefined ? {} : { message: item.message }),
+    })),
+  };
+}
+
+async function notificationStatus(
+  args: Record<string, unknown>,
+  opts: McpServerOptions,
+): Promise<Record<string, unknown>> {
+  const batchId = nonEmptyString(args['batch_id']);
+  if (batchId === null) {
+    throw new McpHandlerError('INVALID_INPUT', 'batch_id must be a non-empty string');
+  }
+  const res = await opts.gateway.getNotificationStatus(batchId);
+  return {
+    batch_id: res.batchId,
+    items: res.items.map((item) => ({
+      target_mxid: item.targetMxid,
+      status: item.status,
+      ...(item.eventId === undefined ? {} : { event_id: item.eventId }),
+      ...(item.failCode === undefined ? {} : { fail_code: item.failCode }),
+      ...(item.replyText === undefined ? {} : { reply_text: item.replyText }),
+      ...(item.repliedAt === undefined ? {} : { replied_at: item.repliedAt }),
+      expires_at: item.expiresAt,
+    })),
   };
 }
 

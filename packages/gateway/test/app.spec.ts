@@ -4,9 +4,10 @@ import { GatewayApp } from '../src/app.js';
 import type { InboundEnvelope, Publisher } from '../src/bus.js';
 import { loadConfig } from '../src/config.js';
 import type { MatrixEvent } from '../src/http.js';
+import { createNotifyService } from '../src/notify-service.js';
 import type { PlatformClient } from '../src/platform.js';
 import type { RoomDirectory, RoomFacts } from '../src/room.js';
-import { createMemoryStore, sessionMapKey } from '../src/store.js';
+import { createMemoryStore, sessionMapKey, type Store } from '../src/store.js';
 
 const env = {
   MATRIX_SERVER_NAME: '192.168.66.10',
@@ -66,7 +67,12 @@ const GROUP: RoomFacts = {
   members: ['@alice:192.168.66.10', '@dsh-pilot:192.168.66.10', '@dsh-coder:192.168.66.10', '@dsh-ops:192.168.66.10'],
 };
 
-async function setup(facts: RoomFacts = DM, agents?: unknown, directory?: RoomDirectory) {
+async function setup(
+  facts: RoomFacts = DM,
+  agents?: unknown,
+  directory?: RoomDirectory,
+  notify?: ConstructorParameters<typeof GatewayApp>[0]['notify'],
+) {
   const clock = createFakeClock(0);
   const published: Array<{ subject: string; envelope: InboundEnvelope; msgId: string }> = [];
   const publisher: Publisher = {
@@ -88,6 +94,7 @@ async function setup(facts: RoomFacts = DM, agents?: unknown, directory?: RoomDi
     roomDirectory: directory ?? directoryOf(facts),
     rng: createSeededRng(7),
     clock,
+    ...(notify ? { notify } : {}),
   });
   return { app, clock, published, store };
 }
@@ -133,6 +140,73 @@ describe('入站编排', () => {
     expect(envelope).toBeDefined();
     if (!envelope) return;
     expect('agentPreset' in envelope).toBe(false);
+  });
+
+  it('被通知人回复：routeAgent 之前按 room+sender 打标，不要求 @', async () => {
+    const calls: Array<{ roomId: string; targetMxid: string; replyText: string; replyEventId: string }> = [];
+    const notify = {
+      async markReplied(input: {
+        roomId: string;
+        targetMxid: string;
+        replyText: string;
+        replyEventId: string;
+      }) {
+        calls.push(input);
+        return null;
+      },
+    };
+    const { app } = await setup(DM, undefined, undefined, notify);
+
+    await app.handleEvent(evt('$notify-reply', '收到'));
+
+    expect(calls).toEqual([
+      {
+        roomId: '!dm-dsh-pilot:192.168.66.10',
+        targetMxid: '@alice:192.168.66.10',
+        replyText: '收到',
+        replyEventId: '$notify-reply',
+      },
+    ]);
+  });
+
+  it('打标抛错不阻断 turn 发布（fake store 直接抛）', async () => {
+    const base = createMemoryStore();
+    const throwingStore: Store = {
+      ...base,
+      async markNotifyReplied() {
+        throw new Error('store down');
+      },
+    };
+    const notify = createNotifyService({
+      store: throwingStore,
+      dm: {
+        async ensureDm({ agentId, targetMxid }) {
+          return { agentId, targetMxid, roomId: '!dm:hs', created: true };
+        },
+        async sendMessage({ agentId, targetMxid, text }) {
+          return {
+            agentId,
+            targetMxid,
+            roomId: '!dm:hs',
+            eventId: '$e1',
+            created: true,
+            textLength: [...text].length,
+            txnId: 'txn-1',
+          };
+        },
+      },
+      agents: [{ id: 'dsh-pilot', localpart: 'dsh-pilot' }],
+      maxChars: 4000,
+      log: () => {},
+    });
+    const { app, clock, published } = await setup(DM, undefined, undefined, notify);
+
+    await app.handleEvent(evt('$notify-reply-throw', '收到'));
+    clock.advance(1300);
+    await tick();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.text).toBe('收到');
   });
 
   it('重复 event_id 只处理一次', async () => {
