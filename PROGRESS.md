@@ -79,6 +79,18 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 - **PR**：#65 指 `batch/mg-08`，PR 阶段不构建镜像，未合并。
 - **遗留**：k8s 清单未接 9002（生产另开单）；生产需把 demo 的 `rooms=[]`+`trigger=["dm"]` 换成动态 DM ACL；复用分支不做二次成员校验。
 
+## MG-10 · im-mcp 单进程 Streamable HTTP + 按路径区分 agent（2026-12-10 代码收口，真机待验）
+
+- **目标**：把 MG-09 的「单实例 stdio + 进程级 `AGENT_ID`」改成「单进程承载多 agent、URL 路径 `/mcp/:agentId` 即身份」，会话与 agentId 强绑定；网关 DM 逻辑与入站链路一行不改。
+- **契约**：`docs/10-MG-10-im-mcp-HTTP多agent路由批次.md`（路由 `POST/GET/DELETE /mcp/:agentId` + `GET /healthz`；错误码 AGENT_NOT_FOUND / SESSION_NOT_FOUND / SESSION_AGENT_MISMATCH / SESSION_REQUIRED / 413 / 415 / 406 / 405；env `GW_INTERNAL_URL` / `GW_INTERNAL_TOKEN` / `IM_MCP_AGENTS` / `IM_MCP_MAX_CHARS` / `IM_MCP_MAX_BODY_BYTES` / `IM_MCP_HOST` / `IM_MCP_PORT`）。
+- **组织**：I1 契约+SDK 依赖（批负责人）→ I2 传输核心 → I3 入口与部署接线 → 并行 I4 隔离测试 / I5 安全运维文档 → I6 回执台账与 PR。一 issue 一子智能体、一 commit、文件所有权互斥；批负责人只拆单/评审/合并/验收。
+- **代码**：`packages/im-mcp/src/{http-server,http}.ts` 新增；`mcp.ts` 仅加导出（stdio 行为不变）；`@modelcontextprotocol/sdk@1.20.2` 固定；compose 新增 `im-mcp-http`（复用同一镜像、只挂 `dsh-net`、不持 AS/HS token、端口只 `127.0.0.1:9003:9003`）；Dockerfile 仅补 `EXPOSE 9003`。
+- **门禁**：`typecheck` 干净；`npm test` **36 文件 / 413 例全绿**（基线 35/399，新增 14 例）；生产构建链（`tsc -p tsconfig.build.json` + `prepare-runtime.mjs`）本机实跑通过，`dist/http.js` 起真 HTTP 冒烟 200。
+- **安全**：`docs/05` 新增 SEC-21 与 §9.5（H1–H8 控制点 + 5 条残余风险 + 上线前置）；`docs/06` 新增 §5.13 分诊、§7.7 配置项、附录 A 与已知限制 #22–#24。
+- **残余风险（硬口径）**：没有 per-agent token——**任何能访问 9003 的调用方都能用任意已登记 agent 的 URL 发消息**，仅限内网演示；上生产前必须补 per-agent 鉴权（token/mTLS/带认证反代）。
+- **未取得（不标 DONE）**：C 档真机（Element 收到两个 agent 各一条、跨 URL 复用被拒、`dm_room_map` 两行、审计两条）本轮未跑，本执行环境无 docker、无到测试机通路；步骤见回执 §3。
+- **PR**：指 `batch/mg-09`，PR 阶段不构建镜像，未合并、未动 PR #65。
+
 ## 收口记录
 
 - 6 条 tracking `#37–#42` 已关，各 issue 最后一条评论为批次回执。
