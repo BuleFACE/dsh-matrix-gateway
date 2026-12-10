@@ -8,9 +8,15 @@
 # 为什么编译而不是直接跑 .ts：Node 24 的类型剥离不做 .js → .ts 的说明符解析，
 # 源码里 `import './app.js'` 在只有 .ts 的目录里会 ERR_MODULE_NOT_FOUND。
 #
-# 同一镜像供两个进程使用：
+# 同一镜像供多个进程使用：
 #   gateway   默认 CMD：node packages/gateway/dist/main.js
 #   im-bridge compose 里 command 覆盖：node packages/im-bridge/dist/main.js
+#   im-mcp    stdio MCP 壳，command 覆盖：node packages/im-mcp/dist/main.js
+#
+# im-mcp 手工启动（挂到 dsh 网络上，由宿主/网关经 stdio 拉起）：
+#   docker run -i --rm --network <dsh-net> \
+#     -e AGENT_ID -e GW_INTERNAL_URL -e GW_INTERNAL_TOKEN \
+#     <image> node packages/im-mcp/dist/main.js
 #
 # 构建（在仓库根目录）：
 #   docker build -f deploy/docker/Dockerfile -t dsh-matrix-gateway:dev .
@@ -27,6 +33,7 @@ COPY package.json package-lock.json ./
 COPY packages/behavior/package.json packages/behavior/package.json
 COPY packages/gateway/package.json packages/gateway/package.json
 COPY packages/im-bridge/package.json packages/im-bridge/package.json
+COPY packages/im-mcp/package.json packages/im-mcp/package.json
 RUN npm ci --registry=${NPM_REGISTRY}
 
 FROM deps AS build
@@ -52,7 +59,10 @@ COPY --from=build /app/packages/gateway/dist packages/gateway/dist
 COPY --from=build /app/packages/gateway/src/schema.sql packages/gateway/dist/schema.sql
 COPY --from=build /app/packages/im-bridge/package.json packages/im-bridge/package.json
 COPY --from=build /app/packages/im-bridge/dist packages/im-bridge/dist
+COPY --from=build /app/packages/im-mcp/package.json packages/im-mcp/package.json
+COPY --from=build /app/packages/im-mcp/dist packages/im-mcp/dist
 
 USER node
-EXPOSE 9000 9001
+# 9000 gateway 业务端口，9001 im-bridge NATS 出站，9002 网关内部端口（im-mcp 回连）
+EXPOSE 9000 9001 9002
 CMD ["node", "packages/gateway/dist/main.js"]
