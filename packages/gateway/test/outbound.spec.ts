@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSseChunk, RunAggregator } from '../src/outbound.js';
+import { normalizeEvent, parseSseChunk, RunAggregator } from '../src/outbound.js';
 
 describe('RunAggregator', () => {
   it('三个 delta 拼成一句话，RUN_FINISHED 交出', () => {
@@ -38,6 +38,46 @@ describe('RunAggregator', () => {
     agg.push({ type: 'RUN_STARTED', runId: 'b' });
     agg.push({ type: 'TEXT_MESSAGE_CONTENT', delta: '新' });
     expect(agg.push({ type: 'RUN_FINISHED', runId: 'b' })).toEqual({ done: true, text: '新', runId: 'b' });
+  });
+
+  it('B34-FIND-01: kind=thinking 的 delta 不拼进正文（兜底）', () => {
+    const agg = new RunAggregator();
+    agg.push({ type: 'RUN_STARTED', runId: 't1' });
+    agg.push({ type: 'TEXT_MESSAGE_CONTENT', delta: 'The user asks in Chinese...', kind: 'thinking' });
+    agg.push({ type: 'TEXT_MESSAGE_CONTENT', delta: '2', kind: 'text' });
+    expect(agg.push({ type: 'RUN_FINISHED', runId: 't1' })).toEqual({ done: true, text: '2', runId: 't1' });
+  });
+});
+
+describe('normalizeEvent · 思维链隔离（B34-FIND-01）', () => {
+  it('stream.delta + kind=thinking 降级为 CUSTOM，不进正文', () => {
+    const e = normalizeEvent({ type: 'stream.delta', text: '模型内心推理', kind: 'thinking' });
+    expect(e.type).toBe('CUSTOM');
+    expect(e['delta']).toBeUndefined();
+  });
+
+  it('stream.delta + kind=text 正常转成 TEXT_MESSAGE_CONTENT', () => {
+    const e = normalizeEvent({ type: 'stream.delta', text: '正文回答', kind: 'text' });
+    expect(e.type).toBe('TEXT_MESSAGE_CONTENT');
+    expect(e.delta).toBe('正文回答');
+  });
+
+  it('stream.delta 无 kind 时保持旧行为（按正文处理，不回归）', () => {
+    const e = normalizeEvent({ type: 'stream.delta', text: '老客户端' });
+    expect(e.type).toBe('TEXT_MESSAGE_CONTENT');
+    expect(e.delta).toBe('老客户端');
+  });
+
+  it('端到端：thinking 与 text 混合流只交出正文', () => {
+    const events = [
+      { type: 'stream.delta', text: '先想一想…', kind: 'thinking' },
+      { type: 'stream.delta', text: '答案', kind: 'text' },
+    ];
+    const agg = new RunAggregator();
+    agg.push(normalizeEvent({ type: 'session.opened' }));
+    for (const ev of events) agg.push(normalizeEvent(ev));
+    const done = agg.push(normalizeEvent({ type: 'stream.done', text: '答案' }));
+    expect(done).toMatchObject({ done: true, text: '答案' });
   });
 });
 
