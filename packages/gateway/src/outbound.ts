@@ -89,6 +89,33 @@ const AGUI_TYPES = new Set<string>([
 ]);
 
 /**
+ * 取事件的 run 标识（B35-I07）。
+ *
+ * 平台 NDJSON（`/internal/sessions/:id/turns`）里没有 `runId` 字段，每轮只有
+ * `sessionId` / `turnId`；而下游（IM 出站去重、审计、对账）按 `runId` 归并，
+ * 不映射就会一路拿到空串。取值优先级：显式 `runId` → `turnId`。
+ * 两者都没有（例如 `session.opened`）时返回 undefined，由调用方留空。
+ */
+function resolveRunId(raw: Record<string, unknown>): string | undefined {
+  for (const key of ['runId', 'turnId'] as const) {
+    const value = raw[key];
+    if (typeof value === 'string' && value.length > 0) return value;
+  }
+  return undefined;
+}
+
+/**
+ * 终止事件是否带思考链标记（B35-I07）。
+ *
+ * 按契约（EngineEvent.stream.done）这里只有 `text`、没有 `kind`，但 `RUN_FINISHED`
+ * 的兜底分支取的是裸 `event['text']`，一旦上游把思考链塞进终止事件就会直接外泄。
+ * 这里显式识别标记，命中即丢弃该 `text`（正文只认已过滤的 delta 拼接）。
+ */
+function isThinkingPayload(raw: Record<string, unknown>): boolean {
+  return raw['kind'] === 'thinking' || raw['thinking'] === true || raw['channel'] === 'thinking';
+}
+
+/**
  * 把引擎原生事件或 AG-UI 事件统一成 AgUiEvent；未知类型退化成 CUSTOM。
  *
  * 思维链隔离（B34-FIND-01）：平台 `/internal/sessions/:id/turns` 的 `stream.delta`
@@ -96,18 +123,28 @@ const AGUI_TYPES = new Set<string>([
  * 面向用户的出站文本——否则模型的内部推理会直接暴露给 IM 用户。
  * 这里把 `kind === 'thinking'` 的增量降级为 CUSTOM（保留事件不丢失，但不再被
  * RunAggregator 当作正文拼接）。
+ *
+ * B35-I07 补两条：① `turnId` → `runId` 映射（NDJSON 无 runId 字段）；
+ * ② `stream.done` → `RUN_FINISHED` 的裸 `text` 兜底也要过思考链判定。
  */
 export function normalizeEvent(raw: Record<string, unknown>): AgUiEvent {
   const type = typeof raw['type'] === 'string' ? raw['type'] : '';
   if (AGUI_TYPES.has(type)) return raw as AgUiEvent;
   const mapped = ENGINE_TO_AGUI[type];
   if (!mapped) return { ...raw, type: 'CUSTOM' };
+  const runId = resolveRunId(raw);
+  const withRunId: { runId?: string } = runId === undefined ? {} : { runId };
   if (mapped === 'TEXT_MESSAGE_CONTENT') {
     if (raw['kind'] === 'thinking') return { ...raw, type: 'CUSTOM' };
     const delta = typeof raw['text'] === 'string' ? raw['text'] : typeof raw['delta'] === 'string' ? raw['delta'] : '';
-    return { ...raw, type: mapped, delta };
+    return { ...raw, ...withRunId, type: mapped, delta };
   }
-  return { ...raw, type: mapped };
+  if (mapped === 'RUN_FINISHED' && isThinkingPayload(raw)) {
+    // 终止事件带思考链标记：事件照常保留（run 正常收口），但清空裸 text，
+    // 正文只取 RunAggregator 里已过滤的 delta 拼接。
+    return { ...raw, ...withRunId, type: mapped, text: '' };
+  }
+  return { ...raw, ...withRunId, type: mapped };
 }
 
 /**
@@ -120,6 +157,12 @@ export class RunAggregator {
   private started = false;
 
   push(event: AgUiEvent): { readonly done: false } | RunDone {
+    // B35-I07：run 标识常常只出现在中途事件上（turn.started → STEP_STARTED），
+    // RUN_STARTED 本身没有；这里把任何非 RUN_STARTED 事件带来的非空 runId 记下来，
+    // 保证 RUN_FINISHED / RUN_ERROR 能交出非空 runId。
+    if (event.type !== 'RUN_STARTED' && typeof event.runId === 'string' && event.runId.length > 0) {
+      this.runId = event.runId;
+    }
     switch (event.type) {
       case 'RUN_STARTED':
         this.text = '';
@@ -131,13 +174,16 @@ export class RunAggregator {
         if (event['kind'] === 'thinking') return { done: false };
         if (typeof event.delta === 'string') this.text += event.delta;
         return { done: false };
-      case 'RUN_FINISHED':
+      case 'RUN_FINISHED': {
+        // 引擎可能在 stream.done 里带完整文本（delta 缺失时兜底）；
+        // B35-I07：这条兜底同样过思考链判定——带标记就丢弃，正文只认 delta 拼接结果。
+        const fallbackText = !isThinkingPayload(event) && typeof event['text'] === 'string' ? event['text'] : '';
         return {
           done: true,
-          // 引擎可能在 stream.done 里带完整文本（delta 缺失时兜底）
-          text: this.text || (typeof event['text'] === 'string' ? event['text'] : ''),
+          text: this.text || fallbackText,
           runId: this.runId || (typeof event.runId === 'string' ? event.runId : ''),
         };
+      }
       case 'RUN_ERROR':
         return {
           done: true,
