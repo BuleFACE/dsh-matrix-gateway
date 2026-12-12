@@ -88,13 +88,22 @@ const AGUI_TYPES = new Set<string>([
   'CUSTOM',
 ]);
 
-/** 把引擎原生事件或 AG-UI 事件统一成 AgUiEvent；未知类型退化成 CUSTOM。 */
+/**
+ * 把引擎原生事件或 AG-UI 事件统一成 AgUiEvent；未知类型退化成 CUSTOM。
+ *
+ * 思维链隔离（B34-FIND-01）：平台 `/internal/sessions/:id/turns` 的 `stream.delta`
+ * 用 `kind` 区分正文与思考链（`kind: 'text' | 'thinking'`）。思考链**不得**进入
+ * 面向用户的出站文本——否则模型的内部推理会直接暴露给 IM 用户。
+ * 这里把 `kind === 'thinking'` 的增量降级为 CUSTOM（保留事件不丢失，但不再被
+ * RunAggregator 当作正文拼接）。
+ */
 export function normalizeEvent(raw: Record<string, unknown>): AgUiEvent {
   const type = typeof raw['type'] === 'string' ? raw['type'] : '';
   if (AGUI_TYPES.has(type)) return raw as AgUiEvent;
   const mapped = ENGINE_TO_AGUI[type];
   if (!mapped) return { ...raw, type: 'CUSTOM' };
   if (mapped === 'TEXT_MESSAGE_CONTENT') {
+    if (raw['kind'] === 'thinking') return { ...raw, type: 'CUSTOM' };
     const delta = typeof raw['text'] === 'string' ? raw['text'] : typeof raw['delta'] === 'string' ? raw['delta'] : '';
     return { ...raw, type: mapped, delta };
   }
@@ -118,6 +127,8 @@ export class RunAggregator {
         this.started = true;
         return { done: false };
       case 'TEXT_MESSAGE_CONTENT':
+        // 兜底（B34-FIND-01）：即便上层漏掉 normalizeEvent，也绝不把思考链拼进正文。
+        if (event['kind'] === 'thinking') return { done: false };
         if (typeof event.delta === 'string') this.text += event.delta;
         return { done: false };
       case 'RUN_FINISHED':
