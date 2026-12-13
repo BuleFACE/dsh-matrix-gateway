@@ -39,8 +39,22 @@ export interface MergedTurn {
 export interface MergerOptions {
   readonly rng: Rng;
   readonly clock?: Clock;
-  /** 短窗 T1；缺省三角分布 600 / 750 / 1200 ms。 */
+  /**
+   * 短窗 T1；缺省三角分布 1800 / 2000 / 2200 ms。
+   *
+   * B37-I05 起默认值由 600/750/1200 上调：单条消息多等 ~2000ms（有意的产品取舍，
+   * 换取"用户停 1.5s 想词"不被切成两段），不是回归。
+   */
   readonly shortWindow?: { readonly min: number; readonly mode: number; readonly max: number };
+  /**
+   * 分段模式窗口 T2（ms，固定值，不再采样）。
+   *
+   * 首条消息仍按 T1 采样，单条消息的 flush 时刻与不升窗时逐毫秒一致；
+   * 只有"上一条还压在桶里时又来一条"才判定为分段发送，本桶此后每条都按 T2 重置，
+   * 且同段内不再降回 T1（否则"说三句、停两次"还是会被切）。
+   * 缺省不升窗：保持旧语义，未显式开启的调用方行为不变。
+   */
+  readonly escalatedWindow?: number;
   /** 硬顶；缺省 12000–18000 ms 均匀采样。 */
   readonly hardCap?: { readonly min: number; readonly max: number };
   /** 单桶上限；缺省 20，超出丢最旧并告警。 */
@@ -59,12 +73,14 @@ interface Bucket {
   readonly ids: Set<string>;
   readonly firstAt: number;
   lastAt: number;
+  /** 已判定为"分段发送模式"：本桶此后一律用 T2，且不再降回 T1。随桶销毁（P8）。 */
+  escalated: boolean;
   windowTimer: unknown;
   hardTimer: unknown;
   flushed: boolean;
 }
 
-const DEFAULT_WINDOW = { min: 600, mode: 750, max: 1200 } as const;
+const DEFAULT_WINDOW = { min: 1800, mode: 2000, max: 2200 } as const;
 const DEFAULT_HARD_CAP = { min: 12_000, max: 18_000 } as const;
 const DEFAULT_MAX_PER_BUCKET = 20;
 
@@ -73,14 +89,21 @@ const DEFAULT_MAX_PER_BUCKET = 20;
  *
  * - 每来一条消息重置短窗；
  * - 窗口到期即 flush，不做完整性检查；
- * - 同桶连续发送超过硬顶强制 flush；
+ * - 同桶连续发送超过硬顶强制 flush（硬顶计时器从首条起算，重置短窗不影响它）；
  * - 单桶最多 20 条，超出丢最旧；
  * - 同桶严格保序，跨桶不保证。
+ *
+ * 自适应静默窗（B37-I05，配置了 escalatedWindow 时才生效）：
+ *
+ * - 首条消息按 T1（三角分布）等窗，单条消息的 flush 时刻与不升窗时完全一致；
+ * - 首条还没 flush 就又来一条 ⇒ 判定"分段发送模式"，本桶窗口升到 T2 并按条重置；
+ * - 升到 T2 后同段内不降回 T1，直到 flush / 硬顶后桶销毁，下一段重新从 T1 起算。
  */
 export class Merger {
   private readonly rng: Rng;
   private readonly clock: Clock;
   private readonly window: { min: number; mode: number; max: number };
+  private readonly escalatedWindow: number | undefined;
   private readonly hardCap: { min: number; max: number };
   private readonly maxPerBucket: number;
   private readonly resolveSessionKey: (orgId: string, senderId: string) => string;
@@ -92,6 +115,8 @@ export class Merger {
     this.rng = options.rng;
     this.clock = options.clock ?? systemClock();
     this.window = options.shortWindow ?? DEFAULT_WINDOW;
+    const escalated = options.escalatedWindow;
+    this.escalatedWindow = escalated !== undefined && Number.isFinite(escalated) && escalated > 0 ? escalated : undefined;
     this.hardCap = options.hardCap ?? DEFAULT_HARD_CAP;
     this.maxPerBucket = options.maxPerBucket ?? DEFAULT_MAX_PER_BUCKET;
     this.resolveSessionKey = options.resolveSessionKey;
@@ -118,6 +143,7 @@ export class Merger {
         ids: new Set(),
         firstAt: now,
         lastAt: now,
+        escalated: false,
         windowTimer: null,
         hardTimer: null,
         flushed: false,
@@ -127,7 +153,11 @@ export class Merger {
       bucket.hardTimer = this.clock.setTimeout(() => this.flush(key), cap);
     }
 
+    // 去重先做：IM 重投的同一 event_id 不能冒充"又来一条"，否则会把单条消息误判成分段发送。
     if (bucket.ids.has(message.messageId)) return false;
+    // 桶里已经有未冲刷的消息 ⇒ 上一条落在它自己的窗内，判定"分段发送模式"；首条时桶是空的。
+    // 一旦升窗，本段内不再降级（P11）：节流下"说三句、停两次"仍须落在同一段。
+    if (this.escalatedWindow !== undefined && bucket.messages.length > 0) bucket.escalated = true;
     bucket.ids.add(message.messageId);
     bucket.messages.push(message);
     bucket.lastAt = message.receivedAt || this.clock.now();
@@ -141,8 +171,13 @@ export class Merger {
     }
 
     if (bucket.windowTimer !== null) this.clock.clearTimeout(bucket.windowTimer);
-    const t1 = triangular(this.window, this.rng);
-    bucket.windowTimer = this.clock.setTimeout(() => this.flush(key), t1);
+    // 未升窗：仍走三角分布采样（首条单发 flush 时刻与改造前一致，P1）；
+    // 已升窗：用固定 T2，不消耗随机数（升窗后不降回 T1，也不随采样抖动）。
+    const delay =
+      bucket.escalated && this.escalatedWindow !== undefined
+        ? this.escalatedWindow
+        : triangular(this.window, this.rng);
+    bucket.windowTimer = this.clock.setTimeout(() => this.flush(key), delay);
 
     return false;
   }

@@ -42,7 +42,8 @@ describe('默认值与覆盖', () => {
     expect(c.bus.eventPrefix).toBe('dsh.org');
     expect(c.bus.orgId).toBe('corp');
     expect(c.http.port).toBe(9000);
-    expect(c.behavior.shortWindow).toEqual({ min: 600, mode: 750, max: 1200 });
+    // B37-I05 有意变更默认值（用户拍板）：600/750/1200 → 1800/2000/2200。别"还原"成 1200。
+    expect(c.behavior.shortWindow).toEqual({ min: 1800, mode: 2000, max: 2200 });
   });
 
   it('环境变量覆盖前缀与端口', () => {
@@ -52,7 +53,11 @@ describe('默认值与覆盖', () => {
   });
 
   it('短窗区间非法时报错', () => {
-    expect(() => loadConfig({ ...base, SHORT_WINDOW_MODE_MS: '2000' })).toThrow(/min<=mode<=max/);
+    // 默认 max 已由 1200 上调到 2200，原 '2000' 不再越界；这里把 max 压到 1900 保持同一越界语义，
+    // 原用例的取值与断言（toThrow 同一正则）一字未改。
+    expect(() => loadConfig({ ...base, SHORT_WINDOW_MODE_MS: '2000', SHORT_WINDOW_MAX_MS: '1900' })).toThrow(
+      /min<=mode<=max/,
+    );
   });
 });
 
@@ -176,5 +181,38 @@ describe('日志脱敏', () => {
     const text = JSON.stringify(view);
     expect(text).not.toContain('c7-token');
     expect(text).not.toContain('platform-token');
+  });
+});
+
+describe('B37-I05 P6：分段模式窗口 T2（ESCALATED_WINDOW_MS）', () => {
+  it('默认 T1 = 1800/2000/2200（有意变更，原 600/750/1200）、T2 = 3000', () => {
+    const c = loadConfig(base);
+    expect(c.behavior.shortWindow).toEqual({ min: 1800, mode: 2000, max: 2200 });
+    expect(c.behavior.escalatedWindow).toBe(3000);
+    // T2 必须显著大于 T1 上限，否则"升窗"没有余量
+    expect(c.behavior.escalatedWindow).toBeGreaterThan(c.behavior.shortWindow.max);
+  });
+
+  it('显式配置生效', () => {
+    const c = loadConfig({ ...base, ESCALATED_WINDOW_MS: '5000' });
+    expect(c.behavior.escalatedWindow).toBe(5000);
+  });
+
+  it('非正整数 / 非数字 / 小于短窗上限 ⇒ 回落默认，不炸启动', () => {
+    for (const bad of ['abc', 'NaN', '0', '-100', '250.5', '', '1999']) {
+      const c = loadConfig({ ...base, ESCALATED_WINDOW_MS: bad });
+      expect(c.behavior.escalatedWindow, `ESCALATED_WINDOW_MS=${bad}`).toBe(3000);
+    }
+  });
+
+  it('短窗上限被调大时回落值不低于上限（不许升窗反而变短）', () => {
+    const c = loadConfig({
+      ...base,
+      SHORT_WINDOW_MODE_MS: '2500',
+      SHORT_WINDOW_MAX_MS: '3500',
+      ESCALATED_WINDOW_MS: '2000',
+    });
+    expect(c.behavior.shortWindow.max).toBe(3500);
+    expect(c.behavior.escalatedWindow).toBe(3500);
   });
 });
