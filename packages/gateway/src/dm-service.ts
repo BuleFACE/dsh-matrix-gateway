@@ -4,9 +4,20 @@
  * 契约见 docs/09-MG-09-IM-DM主动消息壳批次.md §3.2 / §3.4 / §3.5：
  * - agent 身份只来自 `deps.agents`，绝不从正文或目标 mxid 推断；
  * - 全部校验先于任何建房/发送动作；
- * - 复用命中时补发 invite（吞掉「已在房/已邀请」类错误）；
+ * - **真相源是 Matrix，不是网关表**：`dm_rooms` 只是缓存，缓存未命中时先向
+ *   Matrix 求证「是否已有与该目标的 1:1 房间」，查到就复用并回填缓存；
+ * - 邀请是条件动作：只有「目标确实不在房间」才 invite，求证不到就不邀请；
  * - 新建时先落库再 invite，invite 失败不影响重试走复用分支；
  * - 三类审计：`im.dm.ensure` / `im.dm.proactive` / `im.dm.denied`，detail 不含正文。
+ *
+ * 缓存何时失效 / 何时回退到 Matrix 求证：
+ * - 缓存未命中（表里没有这个 `(agent, target)`）：一定向 Matrix 求证；
+ * - 缓存命中：房间号信缓存，**成员关系每次都向 Matrix 求证**（成员会变，
+ *   缓存行的 roomId 不变不代表目标还在房里）；
+ * - 求证无结论（未注入 lookup、lookup 抛错、Matrix 未返回该房间）：一律
+ *   **不邀请**——宁可少发一条邀请，也不再把「无条件重发邀请」放回链路；
+ * - 缓存与 Matrix 给出的房间号不一致：以缓存为准、只记 `lookup-mismatch`
+ *   告警，不擅自切房（切房会让同一条业务意图在多个房间来回跳）。
  */
 import { assertAsLocalpart } from './mxid.js';
 import type { DmRoomPrimitives } from './dm-room.js';
@@ -21,10 +32,31 @@ export interface DmAgentSpecLike {
   readonly localpart: string;
 }
 
+/** Matrix 侧查到的既有 1:1 房间。 */
+export interface DmDirectRoomHit {
+  readonly roomId: string;
+  /** 目标**当前**是否已在该房间。`m.direct` 会过期，必须带成员事实，不能只看登记。 */
+  readonly targetInRoom: boolean;
+}
+
+/**
+ * 向 Matrix 求证「agent 账号与目标之间是否已有 1:1 私聊」的能力。
+ *
+ * 实现侧优先读 agent 账号的 `m.direct` account data，读不到再遍历该账号的
+ * `joined_rooms` 找与目标共同的 1:1 房间兜底；两者都查不到 → `null`。
+ * 说明：网关自己的 `dm_rooms` 表只是缓存，用户在 Element 里自建的私聊不会
+ * 出现在缓存里，只有 Matrix 说「没有」才算真的没有。
+ */
+export interface DmMatrixLookup {
+  findDirectRoom(input: { agentMxid: string; targetMxid: string }): Promise<DmDirectRoomHit | null>;
+}
+
 export interface DmServiceDeps {
   store: Pick<Store, 'getDmRoom' | 'putDmRoom' | 'writeAudit'>;
   rooms: DmRoomPrimitives;
   sender: Pick<MatrixSender, 'sendMessage'>;
+  /** 向 Matrix 求证既有私聊；缺省 = 无法求证（此时绝不盲发邀请）。 */
+  lookup?: DmMatrixLookup;
   /** 已解析；空数组 = 全拒。 */
   allowlist: readonly string[];
   serverName: string;
@@ -178,6 +210,48 @@ export function createDmService(deps: DmServiceDeps): DmService {
     return { agent: resolved, agentMxid };
   }
 
+  /**
+   * 向 Matrix 求证既有私聊；取证失败一律 `null`（不阻断发送链路，但也绝不据此邀请）。
+   */
+  async function lookupDirectRoom(agentMxid: string, targetMxid: string): Promise<DmDirectRoomHit | null> {
+    const lookup = deps.lookup;
+    if (!lookup) return null;
+    try {
+      const hit = await lookup.findDirectRoom({ agentMxid, targetMxid });
+      if (!hit || typeof hit.roomId !== 'string' || hit.roomId.length === 0) return null;
+      return hit;
+    } catch (err) {
+      log('dm-service.lookup-warn', { targetMxid, error: (err as Error).message });
+      return null;
+    }
+  }
+
+  /** 条件邀请：复用分支吞掉「已在房/已邀请」类错误，只 warn。 */
+  async function inviteTolerant(roomId: string, agentMxid: string, targetMxid: string): Promise<void> {
+    try {
+      await deps.rooms.invite({ roomId, senderMxid: agentMxid, targetMxid });
+    } catch (err) {
+      // 目标可能已 join/已邀请，复用分支吞掉错误只 warn。
+      log('dm-service.invite-warn', { roomId, error: (err as Error).message });
+    }
+  }
+
+  /**
+   * 目标是否确实不在 `roomId` 里、需要邀请。
+   *
+   * 只有 Matrix 明确说「这间房就是它、且目标不在房里」才返回 true；
+   * 求证不到（无 lookup / 抛错 / 房间号不一致）返回 false —— 不盲发邀请。
+   */
+  async function targetNeedsInvite(agentMxid: string, targetMxid: string, roomId: string): Promise<boolean> {
+    const hit = await lookupDirectRoom(agentMxid, targetMxid);
+    if (!hit) return false;
+    if (hit.roomId !== roomId) {
+      log('dm-service.lookup-mismatch', { cachedRoomId: roomId, matrixRoomId: hit.roomId, targetMxid });
+      return false;
+    }
+    return !hit.targetInRoom;
+  }
+
   /** 取房间/建房复用逻辑：ensureDm 与 sendMessage 共用一套。 */
   async function ensureRoom(
     agent: DmAgentSpecLike,
@@ -186,13 +260,21 @@ export function createDmService(deps: DmServiceDeps): DmService {
   ): Promise<{ roomId: string; created: boolean }> {
     const existing = await deps.store.getDmRoom(agent.id, targetMxid);
     if (existing) {
-      try {
-        await deps.rooms.invite({ roomId: existing.roomId, senderMxid: agentMxid, targetMxid });
-      } catch (err) {
-        // 目标可能已 join/已邀请，复用分支吞掉错误只 warn。
-        log('dm-service.invite-warn', { roomId: existing.roomId, error: (err as Error).message });
+      // 缓存命中：房间号信缓存，但「目标还在不在」每次都问 Matrix，问不到就不邀请。
+      if (await targetNeedsInvite(agentMxid, targetMxid, existing.roomId)) {
+        await inviteTolerant(existing.roomId, agentMxid, targetMxid);
       }
       return { roomId: existing.roomId, created: false };
+    }
+
+    // 缓存未命中的第一件事不是建房，而是向 Matrix 求证：用户可能早就在 Element 里建过私聊。
+    const found = await lookupDirectRoom(agentMxid, targetMxid);
+    if (found) {
+      // 复用 Matrix 的房间并回填缓存（下次直接命中缓存）。
+      await deps.store.putDmRoom({ agentId: agent.id, targetMxid, roomId: found.roomId });
+      log('dm-service.reuse-from-matrix', { roomId: found.roomId, targetMxid, targetInRoom: found.targetInRoom });
+      if (!found.targetInRoom) await inviteTolerant(found.roomId, agentMxid, targetMxid);
+      return { roomId: found.roomId, created: false };
     }
 
     let roomId: string;
