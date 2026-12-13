@@ -3,8 +3,13 @@ import { createServer } from 'node:http';
 import { GatewayApp } from './app.js';
 import type { InboundEnvelope } from './bus.js';
 import { describeConfig, loadConfig, type GatewayConfig } from './config.js';
-import { createDmRoomPrimitives } from './dm-room.js';
-import { createDmService, type DmService } from './dm-service.js';
+import { createDmMatrixLookup, createDmRoomPrimitives } from './dm-room.js';
+import {
+  createDmService,
+  type DmAgentSpecLike,
+  type DmService,
+  type DmServiceDeps,
+} from './dm-service.js';
 import { createAppServiceServer } from './http.js';
 import { createInternalServer } from './internal-http.js';
 import { ensureConfiguredIdentities } from './identity.js';
@@ -61,7 +66,7 @@ export {
   type NotifyBatchResult,
   type NotifyStatusResult,
 } from './notify-service.js';
-export { createDmRoomPrimitives, type DmRoomPrimitives } from './dm-room.js';
+export { createDmRoomPrimitives, createDmMatrixLookup, type DmRoomPrimitives, type DmMatrixLookupOptions } from './dm-room.js';
 export { AS_LOCALPART, assertAsLocalpart, resolveSenderMxid } from './mxid.js';
 export {
   OutboundPipeline,
@@ -102,6 +107,70 @@ export {
   type FileTarget,
   type MediaTransport,
 } from './files.js';
+
+/** DM 链路装配入参：bootstrap 与用例走同一条装配路径，避免「实现改了、装配没接」。 */
+export interface DmAssemblyOptions {
+  readonly store: DmServiceDeps['store'];
+  readonly matrix: {
+    readonly homeserverUrl: string;
+    readonly asToken: string;
+    readonly serverName: string;
+    readonly senderLocalpart: string;
+  };
+  readonly allowlist: readonly string[];
+  readonly agents: readonly DmAgentSpecLike[];
+  readonly maxChars?: number;
+  readonly newTraceId?: () => string;
+  readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
+  /** 仅测试注入；生产走全局 fetch。 */
+  readonly fetch?: typeof fetch;
+}
+
+export interface DmAssembly {
+  /** 实际交给 `createDmService` 的依赖；用例据此断言 `lookup` 已接线。 */
+  readonly deps: DmServiceDeps;
+  readonly service: DmService;
+}
+
+/**
+ * 生产 DM 装配：真房间原语 + Matrix 求证器 + 发送器一起交给 `createDmService`。
+ *
+ * `lookup` 必须在这里接线：缺了它，`dm_rooms` 缓存未命中时 dm-service 只能新建房间，
+ * 「用户在 Element 里自建私聊 → 网关另起一间」会在生产复现（issue #73）。
+ * 用用例断言 `createDmService` 的依赖而不是自己拼对象，正是为了让这种断点在 CI 红。
+ */
+export function createDmAssembly(options: DmAssemblyOptions): DmAssembly {
+  const { homeserverUrl, asToken, serverName, senderLocalpart } = options.matrix;
+  const rooms = createDmRoomPrimitives({
+    homeserverUrl,
+    asToken,
+    serverName,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.log ? { log: options.log } : {}),
+  });
+  const lookup = createDmMatrixLookup({
+    homeserverUrl,
+    asToken,
+    serverName,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.log ? { log: options.log } : {}),
+  });
+  const sender = new MatrixSender({ baseUrl: homeserverUrl, asToken, serverName, senderLocalpart });
+
+  const deps: DmServiceDeps = {
+    store: options.store,
+    rooms,
+    sender,
+    lookup,
+    allowlist: options.allowlist,
+    serverName,
+    agents: options.agents,
+    ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
+    ...(options.newTraceId ? { newTraceId: options.newTraceId } : {}),
+    ...(options.log ? { log: options.log } : {}),
+  };
+  return { deps, service: createDmService(deps) };
+}
 
 export interface Bootstrapped {
   readonly config: GatewayConfig;
@@ -150,28 +219,19 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
   let dm: DmService | undefined;
   let notifyService: NotifyService | undefined;
   if (config.internal.token !== undefined) {
-    const rooms = createDmRoomPrimitives({
-      homeserverUrl: config.matrix.homeserverUrl,
-      asToken: config.matrix.asToken,
-      serverName: config.matrix.serverName,
-      log,
-    });
-    const sender = new MatrixSender({
-      baseUrl: config.matrix.homeserverUrl,
-      asToken: config.matrix.asToken,
-      serverName: config.matrix.serverName,
-      senderLocalpart: config.matrix.senderLocalpart,
-    });
-    dm = createDmService({
+    dm = createDmAssembly({
       store,
-      rooms,
-      sender,
+      matrix: {
+        homeserverUrl: config.matrix.homeserverUrl,
+        asToken: config.matrix.asToken,
+        serverName: config.matrix.serverName,
+        senderLocalpart: config.matrix.senderLocalpart,
+      },
       allowlist: config.internal.allowlist,
-      serverName: config.matrix.serverName,
       agents: config.agents,
       maxChars: config.internal.dmMaxChars,
       log,
-    });
+    }).service;
     notifyService = createNotifyService({
       store,
       dm,
