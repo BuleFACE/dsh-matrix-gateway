@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  IM_FILE_MAX_BYTES,
   isImMessageType,
   type ImMessageType,
   type ImSendResult,
@@ -225,6 +226,9 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+/** base64 字符数上限（解码前拦，防内存爆）：1 MiB 内容约 1.33 MiB 字符。 */
+const MEDIA_MAX_BASE64_CHARS = Math.ceil(IM_FILE_MAX_BYTES / 3) * 4;
+
 /** 严格 base64 解码：不合规返回 null（Node 的 Buffer.from 过于宽松）。 */
 function decodeBase64(value: string): Buffer | null {
   const compact = value.replace(/\s+/g, '');
@@ -372,6 +376,16 @@ export function createInternalServer(options: InternalServerOptions): {
         ) {
           status = 400;
           sendError(res, 400, 'INVALID_INPUT');
+          finish();
+          return;
+        }
+        // 解码前先按字符数拦：超大 base64 不解码，直接 413 TOO_LARGE。
+        if (contentBase64.replace(/\s+/g, '').length > MEDIA_MAX_BASE64_CHARS) {
+          status = 413;
+          sendError(res, 413, 'TOO_LARGE', `contentBase64 exceeds ${MEDIA_MAX_BASE64_CHARS} characters`, {
+            limit: IM_FILE_MAX_BYTES,
+            maxBase64Chars: MEDIA_MAX_BASE64_CHARS,
+          });
           finish();
           return;
         }

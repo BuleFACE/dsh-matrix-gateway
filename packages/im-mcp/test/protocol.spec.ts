@@ -461,6 +461,15 @@ describe('im-mcp 协议往返', () => {
     );
     expect(callPayload(both).error).toMatchObject({ code: 'INVALID_INPUT' });
 
+    // 极端：base64 字符串本身 ~8 MiB（解码前就该拒，不能先解码）
+    const huge = await call(
+      h,
+      'im_files',
+      { direction: 'upload', filename: 'huge.bin', mime: 'application/octet-stream', contentBase64: 'A'.repeat(8 * 1024 * 1024) },
+      13,
+    );
+    expect(callPayload(huge).error).toMatchObject({ code: 'TOO_LARGE' });
+
     expect(h.gateway.calls).toHaveLength(0);
     h.input.end();
     await h.server;

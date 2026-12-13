@@ -69,6 +69,11 @@ const RESERVED_ARGS = ['agent_id', 'agentId', 'sender', 'senderMxid'];
 export const TEXT_MAX_CHARS = 20;
 /** `im_files` 单次上传/下载的字节上限（1 MiB，窄于网关 10MB 文件阈值）。 */
 export const IM_FILES_MAX_BYTES = 1024 * 1024;
+/**
+ * base64 字符串长度上限（解码前先拦）：1 MiB 内容编出来是 4*ceil(n/3) 个字符，
+ * 约 1.33 MiB；超过这个长度的字符串一律先拒，避免为了判断大小而先解码爆内存。
+ */
+export const IM_FILES_MAX_BASE64_CHARS = Math.ceil(IM_FILES_MAX_BYTES / 3) * 4;
 /** 单次 `im_send` 的收件人上限。 */
 export const IM_MAX_TARGETS = 20;
 
@@ -321,6 +326,14 @@ async function imFiles(
     } else {
       if (typeof base64Raw !== 'string') {
         throw new McpHandlerError('INVALID_INPUT', 'contentBase64 must be a string');
+      }
+      // 解码前先按 base64 字符数拦一道：超大字符串不解码、不打网关。
+      const compactLength = base64Raw.replace(/\s+/g, '').length;
+      if (compactLength > IM_FILES_MAX_BASE64_CHARS) {
+        throw new McpHandlerError(
+          'TOO_LARGE',
+          `contentBase64 length ${compactLength} exceeds ${IM_FILES_MAX_BASE64_CHARS} (decoded limit ${IM_FILES_MAX_BYTES}B)`,
+        );
       }
       const decoded = decodeBase64Strict(base64Raw);
       if (decoded === null) throw new McpHandlerError('INVALID_INPUT', 'contentBase64 is not valid base64');

@@ -486,4 +486,21 @@ describe('内部 HTTP：B40-G06 富消息与媒体路由', () => {
     expect(res.status).toBe(413);
     expect(await res.json()).toMatchObject({ error: { code: 'PAYLOAD_TOO_LARGE' } });
   });
+
+  it('媒体上传：base64 字符数超限 → 解码前就拒（413 TOO_LARGE），handler 未调用', async () => {
+    const mediaUpload = vi.fn();
+    const s = await start(makeHandlers({ mediaUpload }));
+    closer = s.close;
+    // 2 MiB 的 body 上限之内，但解码后远超 1 MiB 的内容上限
+    const body = {
+      agentId: 'dsh-pilot',
+      filename: 'huge.bin',
+      mime: 'application/octet-stream',
+      contentBase64: 'A'.repeat(1_900_000),
+    };
+    const res = await post(s.base, '/internal/im/media/upload', body, { 'X-Internal-Token': TOKEN });
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ error: { code: 'TOO_LARGE' } });
+    expect(mediaUpload).not.toHaveBeenCalled();
+  });
 });
