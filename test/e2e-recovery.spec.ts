@@ -98,7 +98,7 @@ describe('判据 9：重复投递只处理一次', () => {
     const store = createMemoryStore();
     const first = boot(store);
     await first.app.handleEvent(msg('$r1', '重启前那句'));
-    first.clock.advance(1300);
+    first.clock.advance(2400); // B37-I05：T1 默认已上调到 1800–2200
     await tick();
     expect(first.published).toHaveLength(1);
 
@@ -135,7 +135,7 @@ describe('判据 9：重复投递只处理一次', () => {
   it('NATS 重投不双发：同一信封跑两遍，平台只执行一次', async () => {
     const first = boot();
     await first.app.handleEvent(msg('$dup', '在吗'));
-    first.clock.advance(1300);
+    first.clock.advance(2400); // B37-I05：T1 默认已上调到 1800–2200
     await tick();
     expect(first.published).toHaveLength(1);
     const envelope = live(first.published[0]!.envelope);
@@ -164,7 +164,7 @@ describe('判据 9：重复投递只处理一次', () => {
   it('平台执行失败时不落收据，重投会重试（至少一次）', async () => {
     const { published, store, clock, app } = boot();
     await app.handleEvent(msg('$retry', '这句第一次会失败'));
-    clock.advance(1300);
+    clock.advance(2400); // B37-I05：T1 默认已上调到 1800–2200
     await tick();
     const envelope = live(published[0]!.envelope);
 
@@ -195,7 +195,7 @@ describe('判据 10：发送中用户撤回', () => {
     await app.handleEvent(msg('$a2', '这句要撤回'));
     await app.handleEvent(redact('$r1', '$a2'));
 
-    clock.advance(1300);
+    clock.advance(3200); // B37-I05：双连发升 T2=3000
     await tick();
     expect(published).toHaveLength(1);
     expect(published[0]?.envelope.text).toBe('这句保留');
@@ -216,7 +216,7 @@ describe('判据 10：发送中用户撤回', () => {
   it('已 flush 的不动，只留审计', async () => {
     const { app, clock, published, store } = boot();
     await app.handleEvent(msg('$c1', '已经发出去了'));
-    clock.advance(1300);
+    clock.advance(2400); // B37-I05：T1 默认已上调到 1800–2200
     await tick();
     expect(published).toHaveLength(1);
 
@@ -243,7 +243,7 @@ describe('判据 10：发送中用户撤回', () => {
     });
     await app.handleEvent(redact('$r4', '$a'));
 
-    clock.advance(1300);
+    clock.advance(2400); // B37-I05：T1 默认已上调到 1800–2200
     await tick();
     expect(published).toHaveLength(1);
     expect(published[0]?.envelope.text).toBe('别人那句');

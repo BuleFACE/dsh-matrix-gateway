@@ -109,7 +109,9 @@ describe('入站编排', () => {
     await app.handleEvent(evt('$2', '数据好像不对'));
     clock.advance(500);
     await app.handleEvent(evt('$3', '你看下第三页'));
-    clock.advance(1300);
+    // B37-I05：三连发判定为分段发送，窗口升到 T2=3000，故虚拟时钟要推到 1000+3000；
+    // 断言本身（合成一个信封、subject、msgId）一字未改。
+    clock.advance(3200);
     await tick();
 
     expect(published).toHaveLength(1);
@@ -119,10 +121,23 @@ describe('入站编排', () => {
     expect(published[0]?.envelope.text).toBe('那个报告我看了\n数据好像不对\n你看下第三页');
   });
 
+  it('B37-I05 P3：第一条 → 停 1.5s → 第二条，仍合成一个信封（走 loadConfig 默认 T1=2000/T2=3000）', async () => {
+    const { app, clock, published } = await setup();
+    await app.handleEvent(evt('$seg-1', '那个报告'));
+    clock.advance(1500); // 用户停下来想词 1.5s：1500 < T1 下限 1800，首条还没收口
+    await app.handleEvent(evt('$seg-2', '我看了'));
+    clock.advance(3000); // T2
+    await tick();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.envelope.text).toBe('那个报告\n我看了');
+    expect(published[0]?.msgId).toBe('$seg-1');
+  });
+
   it('GW_AGENTS 配了 preset：信封带 agentPreset', async () => {
     const { app, clock, published } = await setup(DM, AGENTS_WITH_PRESET);
     await app.handleEvent(evt('$preset-1', '你好'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     expect(published).toHaveLength(1);
@@ -132,7 +147,7 @@ describe('入站编排', () => {
   it('GW_AGENTS 未配 preset：信封不带 agentPreset 键', async () => {
     const { app, clock, published } = await setup(DM, AGENTS);
     await app.handleEvent(evt('$preset-2', '你好'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     expect(published).toHaveLength(1);
@@ -202,7 +217,7 @@ describe('入站编排', () => {
     const { app, clock, published } = await setup(DM, undefined, undefined, notify);
 
     await app.handleEvent(evt('$notify-reply-throw', '收到'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     expect(published).toHaveLength(1);
@@ -213,7 +228,7 @@ describe('入站编排', () => {
     const { app, clock, published } = await setup();
     await app.handleEvent(evt('$dup', '在吗'));
     await app.handleEvent(evt('$dup', '在吗'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
     expect(published).toHaveLength(1);
     expect(published[0]?.envelope.text).toBe('在吗');
@@ -239,10 +254,10 @@ describe('入站编排', () => {
   it('会话键确定且可复用', async () => {
     const { app, clock, published } = await setup();
     await app.handleEvent(evt('$a', '第一次'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
     await app.handleEvent(evt('$b', '第二次'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     expect(published).toHaveLength(2);
@@ -304,7 +319,7 @@ describe('入站编排', () => {
     });
 
     await app.handleEvent(evt('$audit', '记一下'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     const audit = await store.listAudit?.();
@@ -317,7 +332,7 @@ describe('入站编排', () => {
   it('信封 deadline 等于 TTL 之后', async () => {
     const { app, clock, published } = await setup();
     await app.handleEvent(evt('$d', 'x'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
     const env0 = published[0]?.envelope;
     expect(env0).toBeDefined();
@@ -340,7 +355,7 @@ describe('入站编排', () => {
         info: { size: 2048, mimetype: 'application/pdf' },
       },
     });
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     expect(published).toHaveLength(1);
@@ -361,7 +376,7 @@ describe('入站编排', () => {
   it('群房间里 @ 到智能体：触发', async () => {
     const { app, clock, published } = await setup({ isDirect: false, agentJoined: true });
     await app.handleEvent(evt('$g2', '@dsh-pilot 帮忙看下'));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
     expect(published).toHaveLength(1);
   });
@@ -390,13 +405,13 @@ describe('入站编排', () => {
       );
 
     await mention('$m-pilot', 'dsh-pilot');
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
     await mention('$m-coder', 'dsh-coder');
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
     await mention('$m-ops', 'dsh-ops');
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     expect(published.map((item) => item.envelope.subjectRef)).toEqual(['agent:dsh-pilot', 'agent:dsh-coder', 'agent:dsh-ops']);
@@ -415,7 +430,7 @@ describe('入站编排', () => {
     const members = ['@alice:192.168.66.10', '@dsh-coder:192.168.66.10'];
     const { app, clock, published } = await setup(undefined, AGENTS, memberDirectory(members));
     await app.handleEvent(evt('$dm-coder', '你好', { room_id: '!dm-coder:192.168.66.10' }));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
     expect(published).toHaveLength(1);
     expect(published[0]?.envelope.subjectRef).toBe('agent:dsh-coder');
@@ -436,7 +451,7 @@ describe('入站编排', () => {
         },
       }),
     );
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     expect(published).toHaveLength(1);
@@ -455,7 +470,7 @@ describe('入站编排', () => {
     const roomId = '!group:192.168.66.10';
     const { app, clock, published, store } = await setup(GROUP, AGENTS, memberDirectory(GROUP.members ?? []));
     await app.handleEvent(evt('$body-multi', '@dsh-pilot @dsh-coder 一起看', { room_id: roomId }));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
 
     expect(published).toHaveLength(1);
@@ -490,7 +505,7 @@ describe('入站编排', () => {
     expect(published).toHaveLength(0);
 
     await app.handleEvent(evt('$acl-coder', '@dsh-coder 你好', { room_id: roomId }));
-    clock.advance(1300);
+    clock.advance(2400);
     await tick();
     expect(published).toHaveLength(1);
     expect(published[0]?.envelope.subjectRef).toBe('agent:dsh-coder');

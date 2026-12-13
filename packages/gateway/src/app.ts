@@ -48,6 +48,7 @@ export class GatewayApp {
       rng: deps.rng,
       clock: this.clock,
       shortWindow: deps.config.behavior.shortWindow,
+      escalatedWindow: deps.config.behavior.escalatedWindow,
       hardCap: deps.config.behavior.hardCap,
       maxPerBucket: deps.config.behavior.maxPerBucket,
       // 桶 id 里编了 roomId / threadRoot，这里据此区分 DM 与线程两种会话。

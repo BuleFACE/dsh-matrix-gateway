@@ -40,6 +40,8 @@ export interface GatewayConfig {
   readonly pg: { readonly url: string; readonly schema: string };
   readonly behavior: {
     readonly shortWindow: { readonly min: number; readonly mode: number; readonly max: number };
+    /** 分段模式窗口 T2（ESCALATED_WINDOW_MS），默认 3000；首条单发仍按 shortWindow（1800/2000/2200）采样。 */
+    readonly escalatedWindow: number;
     readonly hardCap: { readonly min: number; readonly max: number };
     readonly maxPerBucket: number;
     readonly waitMedianMs: number;
@@ -80,6 +82,28 @@ function num(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   if (!raw) return fallback;
   const value = Number(raw);
   if (!Number.isFinite(value)) throw new Error(`环境变量 ${key} 不是数字：${raw}`);
+  return value;
+}
+
+/**
+ * 分段模式窗口 T2 的默认值（B37-I05，用户拍板）。
+ *
+ * 取 3000 而不是 2500：T2 必须显著大于 T1 上限（2200），否则"升窗"没有余量，
+ * 用户停 1.5s 想词仍可能被切；同时远小于 dsh-world inbox 的 QUIET 10s（聊天里 10s 才回话，人会以为 AI 死了）。
+ */
+const DEFAULT_ESCALATED_WINDOW_MS = 3000;
+
+/**
+ * 分段模式窗口 T2（P6）：非数字 / 非正整数 / 小于短窗上限一律回落默认，不抛错炸启动。
+ *
+ * 回落值取 max(默认 3000, 短窗上限)：短窗上限被调大时，升窗也不能反而把窗口改短。
+ */
+function resolveEscalatedWindow(env: NodeJS.ProcessEnv, shortWindowMax: number): number {
+  const fallback = Math.max(DEFAULT_ESCALATED_WINDOW_MS, shortWindowMax);
+  const raw = read(env, 'ESCALATED_WINDOW_MS');
+  if (!raw) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0 || value < shortWindowMax) return fallback;
   return value;
 }
 
@@ -167,6 +191,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     inboundTtlSeconds: num(env, 'INBOUND_TTL_SECONDS', 300),
   };
 
+  // 默认值 B37-I05 有意变更：600/750/1200 → 1800/2000/2200（单条多等 ~2000ms，换"停 1.5s 不被切段"）。
+  const shortWindow = {
+    min: num(env, 'SHORT_WINDOW_MIN_MS', 1800),
+    mode: num(env, 'SHORT_WINDOW_MODE_MS', 2000),
+    max: num(env, 'SHORT_WINDOW_MAX_MS', 2200),
+  };
+
   const config: GatewayConfig = {
     matrix: {
       homeserverUrl: read(env, 'MATRIX_HS_URL') ?? 'http://matrix-synapse:8008',
@@ -198,11 +229,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
       schema: read(env, 'GW_PG_SCHEMA') ?? 'matrix_gw',
     },
     behavior: {
-      shortWindow: {
-        min: num(env, 'SHORT_WINDOW_MIN_MS', 600),
-        mode: num(env, 'SHORT_WINDOW_MODE_MS', 750),
-        max: num(env, 'SHORT_WINDOW_MAX_MS', 1200),
-      },
+      shortWindow,
+      escalatedWindow: resolveEscalatedWindow(env, shortWindow.max),
       hardCap: {
         min: num(env, 'HARD_CAP_MIN_MS', 12_000),
         max: num(env, 'HARD_CAP_MAX_MS', 18_000),
