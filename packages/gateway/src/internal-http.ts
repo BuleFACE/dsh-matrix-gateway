@@ -1,14 +1,23 @@
 import { createServer, type Server } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  isImMessageType,
+  type ImMessageType,
+  type ImSendResult,
+  type MediaDownloadResult,
+  type MediaUploadResult,
+} from './im-send.js';
 import type { NotifyBatchInput, NotifyBatchResult, NotifyStatusResult } from './notify-service.js';
 
 /**
- * 网关内部 HTTP 端口（IM DM 主动消息壳 + 通知回执）。
+ * 网关内部 HTTP 端口（IM DM 主动消息壳 + 通知回执 + 富消息/媒体）。
  *
- * 契约见 docs/09-MG-09-IM-DM主动消息壳批次.md §3.2 与 MG-12 派单：
+ * 契约见 docs/09-MG-09-IM-DM主动消息壳批次.md §3.2 与 MG-12 / B40-G06 派单：
  * - 仅白名单路由，不做任何按路径转发的通用代理；
  * - 旧三条路由（healthz / dm/ensure / messages）行为与错误码保持不变；
  * - 新增 POST /internal/im/notify 与 GET /internal/im/notify/:batchId；
+ * - B40-G06 新增 POST /internal/im/send（统一富消息，单条，含 type/content）、
+ *   POST /internal/im/media/upload、POST /internal/im/media/download；
  * - 令牌由调用方注入，本模块不读取任何环境变量。
  */
 
@@ -34,6 +43,25 @@ export interface InternalHandlers {
   notifyBatch?(input: NotifyBatchInput): Promise<NotifyBatchResult>;
   /** MG-12：按 batch 查询回执；agentId 只允许查自己的批次。 */
   getNotifyStatus?(input: { agentId: string; batchId: string }): Promise<NotifyStatusResult>;
+  /**
+   * B40-G06：统一富消息发送（text/form/chart/code/html/file），
+   * 房间由 handler 侧按 `to` 解析/复用，入参不含 roomId。
+   */
+  sendRich?(input: {
+    agentId: string;
+    to: readonly string[];
+    type: ImMessageType;
+    content: Record<string, unknown>;
+  }): Promise<ImSendResult>;
+  /** B40-G06：媒体上传（入参是内容本身，不是本地路径）。 */
+  mediaUpload?(input: {
+    agentId: string;
+    filename: string;
+    mime: string;
+    data: Uint8Array;
+  }): Promise<MediaUploadResult>;
+  /** B40-G06：媒体下载（1 MiB 上限由 handler 侧判定）。 */
+  mediaDownload?(input: { agentId: string; mxc: string }): Promise<MediaDownloadResult>;
 }
 
 export interface InternalApiError {
@@ -52,6 +80,8 @@ export interface InternalServerOptions {
   maxBodyBytes?: number;
   /** notify 路由请求体上限，缺省 512 KiB（20 × 4000 中文字节约 240 KB）。 */
   notifyMaxBodyBytes?: number;
+  /** 媒体上传请求体上限（base64 膨胀 ≈ 4/3），缺省 2 MiB。 */
+  mediaMaxBodyBytes?: number;
   log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -67,9 +97,12 @@ export function isInternalApiError(err: unknown): err is InternalApiError {
 
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 const DEFAULT_NOTIFY_MAX_BODY_BYTES = 512 * 1024;
+const DEFAULT_MEDIA_MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_ERROR_MESSAGE_CHARS = 200;
+/** 单次 send 的收件人上限（与 im-mcp 侧一致，网关侧再拦一次）。 */
+const MAX_SEND_TARGETS = 20;
 
-type Route = 'healthz' | 'ensure' | 'messages' | 'notify' | 'notifyStatus';
+type Route = 'healthz' | 'ensure' | 'messages' | 'notify' | 'notifyStatus' | 'imSend' | 'mediaUpload' | 'mediaDownload';
 
 interface MatchedRoute {
   readonly route: Route;
@@ -81,6 +114,9 @@ const ROUTES: Readonly<Record<string, Route>> = {
   'POST /internal/im/dm/ensure': 'ensure',
   'POST /internal/im/messages': 'messages',
   'POST /internal/im/notify': 'notify',
+  'POST /internal/im/send': 'imSend',
+  'POST /internal/im/media/upload': 'mediaUpload',
+  'POST /internal/im/media/download': 'mediaDownload',
 };
 
 const NOTIFY_STATUS_PATH = /^\/internal\/im\/notify\/([^/]+)$/;
@@ -189,12 +225,33 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+/** 严格 base64 解码：不合规返回 null（Node 的 Buffer.from 过于宽松）。 */
+function decodeBase64(value: string): Buffer | null {
+  const compact = value.replace(/\s+/g, '');
+  if (compact.length === 0 || compact.length % 4 !== 0) return null;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) return null;
+  let buf: Buffer;
+  try {
+    buf = Buffer.from(compact, 'base64');
+  } catch {
+    return null;
+  }
+  if (buf.length === 0) return null;
+  if (buf.toString('base64').replace(/=+$/, '') !== compact.replace(/=+$/, '')) return null;
+  return buf;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export function createInternalServer(options: InternalServerOptions): {
   server: Server;
   close(): Promise<void>;
 } {
   const limit = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const notifyLimit = options.notifyMaxBodyBytes ?? DEFAULT_NOTIFY_MAX_BODY_BYTES;
+  const mediaLimit = options.mediaMaxBodyBytes ?? DEFAULT_MEDIA_MAX_BODY_BYTES;
   const log =
     options.log ?? ((msg: string, meta?: Record<string, unknown>) => console.log('[internal-http]', msg, meta ?? {}));
 
@@ -258,8 +315,99 @@ export function createInternalServer(options: InternalServerOptions): {
         return;
       }
 
-      const bodyLimit = matched.route === 'notify' ? notifyLimit : limit;
+      const bodyLimit =
+        matched.route === 'notify'
+          ? notifyLimit
+          : matched.route === 'imSend'
+            ? notifyLimit
+            : matched.route === 'mediaUpload'
+              ? mediaLimit
+              : limit;
       const body = await readJsonBody(req, bodyLimit);
+
+      if (matched.route === 'imSend') {
+        const agentId = body.agentId;
+        const to = body.to;
+        const type = body.type;
+        const content = body.content;
+        if (
+          !isNonEmptyString(agentId) ||
+          !Array.isArray(to) ||
+          to.length === 0 ||
+          to.length > MAX_SEND_TARGETS ||
+          !to.every((item) => isNonEmptyString(item)) ||
+          !isImMessageType(type) ||
+          !isPlainObject(content)
+        ) {
+          status = 400;
+          sendError(res, 400, 'INVALID_INPUT');
+          finish();
+          return;
+        }
+        if (!options.handlers.sendRich) throw new Error('sendRich handler not configured');
+        const result = await options.handlers.sendRich({
+          agentId,
+          to: to as string[],
+          type,
+          content,
+        });
+        meta.agentId = agentId;
+        meta.targets = result.items.length;
+        status = 200;
+        sendJson(res, 200, result);
+        finish();
+        return;
+      }
+
+      if (matched.route === 'mediaUpload') {
+        const agentId = body.agentId;
+        const filename = body.filename;
+        const mime = body.mime;
+        const contentBase64 = body.contentBase64;
+        if (
+          !isNonEmptyString(agentId) ||
+          !isNonEmptyString(filename) ||
+          !isNonEmptyString(mime) ||
+          typeof contentBase64 !== 'string'
+        ) {
+          status = 400;
+          sendError(res, 400, 'INVALID_INPUT');
+          finish();
+          return;
+        }
+        const data = decodeBase64(contentBase64);
+        if (data === null) {
+          status = 400;
+          sendError(res, 400, 'INVALID_INPUT', 'contentBase64 is not valid base64');
+          finish();
+          return;
+        }
+        if (!options.handlers.mediaUpload) throw new Error('mediaUpload handler not configured');
+        const result = await options.handlers.mediaUpload({ agentId, filename, mime, data });
+        meta.agentId = agentId;
+        status = 200;
+        sendJson(res, 200, result);
+        finish();
+        return;
+      }
+
+      if (matched.route === 'mediaDownload') {
+        const agentId = body.agentId;
+        const mxc = body.mxc;
+        if (!isNonEmptyString(agentId) || !isNonEmptyString(mxc)) {
+          status = 400;
+          sendError(res, 400, 'INVALID_INPUT');
+          finish();
+          return;
+        }
+        if (!options.handlers.mediaDownload) throw new Error('mediaDownload handler not configured');
+        const result = await options.handlers.mediaDownload({ agentId, mxc });
+        meta.agentId = agentId;
+        status = 200;
+        sendJson(res, 200, result);
+        finish();
+        return;
+      }
 
       if (matched.route === 'notify') {
         const agentId = body.agentId;

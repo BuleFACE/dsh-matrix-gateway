@@ -25,6 +25,13 @@ export interface SendMessageInput {
   readonly txnId?: string;
 }
 
+export interface SendContentInput {
+  readonly roomId: string;
+  readonly content: Record<string, unknown>;
+  readonly sender?: string;
+  readonly txnId?: string;
+}
+
 export interface ReactInput {
   readonly roomId: string;
   readonly eventId: string;
@@ -77,6 +84,20 @@ export class MatrixSender {
     const res = await this.put(
       `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.room.message/${input.txnId ?? this.txnId()}`,
       body,
+      input.sender,
+    );
+    return { eventId: String(res['event_id'] ?? '') };
+  }
+
+  /**
+   * 直接发一条完整 content 的 `m.room.message`（B40-G06 富消息 / 文件）；
+   * 与 `sendMessage` 同一端点、同一鉴权方式，只是不覆写 content。
+   * 既有 `sendMessage` 的纯文本行为一字未变。
+   */
+  async sendContent(input: SendContentInput): Promise<{ eventId: string }> {
+    const res = await this.put(
+      `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.room.message/${input.txnId ?? this.txnId()}`,
+      input.content,
       input.sender,
     );
     return { eventId: String(res['event_id'] ?? '') };
