@@ -29,6 +29,8 @@ const SERVER_NAME = 'hs';
 const AGENT_ID = 'dsh-pilot';
 const AGENT_MXID = `@${AGENT_ID}:${SERVER_NAME}`;
 const TARGET = '@alice:hs';
+/** B40-G08：发起人（与收件人分离）——它的 DM 由 harness seed，用于 fromMxid 校验。 */
+const FROM_TARGET = '@sender:hs';
 const TARGET2 = '@bob:hs';
 const DENY_TARGET = '@mallory:hs';
 const RPC_TIMEOUT_MS = 30_000;
@@ -253,6 +255,9 @@ beforeAll(async () => {
 
   // 内存 store + 房间原语 + 发送器 + DM 编排
   store = createMemoryStore();
+  // B40-G08：seed 发起人的 DM——fromMxid 校验要求「已知对话者」，而本节只测出站，
+  // 没有入站来登记，故显式预置；收件人（TARGET）保持未 seed，建房路径照旧被覆盖。
+  await store.putDmRoom({ agentId: AGENT_ID, targetMxid: FROM_TARGET, roomId: '!sender-dm:hs' });
   const rooms = createDmRoomPrimitives({
     homeserverUrl: hsUrl,
     asToken: AS_TOKEN,
@@ -361,6 +366,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
     async () => {
       const before = createRoomRecords().length;
       const { isError, payload } = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [TARGET],
         type: 'text',
         content: { text: 'hi' },
@@ -393,6 +399,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
       const existing = await store.getDmRoom(AGENT_ID, TARGET);
       expect(existing).not.toBeNull();
       const { isError, payload } = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [TARGET],
         type: 'text',
         content: { text: 'hi again' },
@@ -411,6 +418,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
       const before = sendRecords().length;
       const text = 'hello from dsh-pilot';
       const { isError, payload } = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [TARGET],
         type: 'text',
         content: { text },
@@ -433,6 +441,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
     async () => {
       const before = createRoomRecords().length;
       const { isError, payload } = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [DENY_TARGET],
         type: 'text',
         content: { text: 'hi' },
@@ -449,6 +458,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
     async () => {
       const beforeInternalCalls = internalCalls;
       const { isError, payload } = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [TARGET],
         type: 'text',
         content: { text: 'a'.repeat(21) },
@@ -467,6 +477,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
       try {
         await ghost.initialize();
         const { isError, payload } = await ghost.callTool('im_send', {
+          fromMxid: FROM_TARGET,
           to: [TARGET],
           type: 'text',
           content: { text: 'hi' },
@@ -493,7 +504,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
           { name: 'department', label: '部门', type: 'select', options: ['销售部', '研发部'], required: true },
         ],
       };
-      const { isError } = await pilot.callTool('im_send', { to: [TARGET], type: 'form', content: form });
+      const { isError } = await pilot.callTool('im_send', { fromMxid: FROM_TARGET, to: [TARGET], type: 'form', content: form });
       expect(isError).toBe(false);
 
       const sends = sendRecords().slice(before);
@@ -520,7 +531,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
         labels: ['销售部', '研发部'],
         series: [{ name: '工单量', data: [500, 450] }],
       };
-      const { isError } = await pilot.callTool('im_send', { to: [TARGET], type: 'chart', content: chart });
+      const { isError } = await pilot.callTool('im_send', { fromMxid: FROM_TARGET, to: [TARGET], type: 'chart', content: chart });
       expect(isError).toBe(false);
 
       const body = sendRecords().slice(before)[0]?.body as { msgtype: string; body: string };
@@ -537,12 +548,14 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
     async () => {
       const before = sendRecords().length;
       const code = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [TARGET],
         type: 'code',
         content: { language: 'ts', code: 'const a = 1;' },
       });
       expect(code.isError).toBe(false);
       const html = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [TARGET],
         type: 'html',
         content: { html: '<b>你好</b>' },
@@ -567,6 +580,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
     async () => {
       const before = sendRecords().length;
       const { isError } = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [TARGET],
         type: 'file',
         content: { mxc: 'mxc://hs/AbC123', filename: 'a.png', mime: 'image/png', sizeBytes: 2048 },
@@ -590,6 +604,7 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
     async () => {
       const before = sendRecords().length;
       const { isError, payload } = await pilot.callTool('im_send', {
+        fromMxid: FROM_TARGET,
         to: [TARGET, TARGET2],
         type: 'text',
         content: { text: '明天三点开会' },
