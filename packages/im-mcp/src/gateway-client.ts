@@ -19,6 +19,11 @@ export interface ImSendRequest {
   readonly to: readonly string[];
   readonly type: ImMessageType;
   readonly content: Record<string, unknown>;
+  /**
+   * B40-G08：本批消息的**发起人**（当前对话者 MXID）。
+   * 由智能体从会话的【对话者】段取原值；网关侧会校验它确实是该 agent 的已知对话者。
+   */
+  readonly fromMxid?: string;
 }
 
 export interface ImSendItemResult {
@@ -121,6 +126,8 @@ export class GatewayClient implements GatewayPort {
       to: input.to,
       type: input.type,
       content: input.content,
+      // 缺省不传该键：无发起人的旧行为逐字不变（网关侧 batch 不落 outreach）。
+      ...(input.fromMxid === undefined ? {} : { fromMxid: input.fromMxid }),
     });
   }
 
