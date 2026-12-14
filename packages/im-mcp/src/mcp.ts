@@ -114,8 +114,15 @@ export const TOOL_DEFS: ReadonlyArray<{
             'chart {type:"bar"|"line"|"pie",title,unit?,labels:[],series:[{name,data:[]}]}；code {language?,code}；' +
             'html {html}；file {mxc,filename?,mime?,sizeBytes?}',
         },
+        fromMxid: {
+          type: 'string',
+          description:
+            '必填：**当前对话者**的 Matrix 用户 ID（形如 @alice:hs）。' +
+            '从系统提示的【对话者】段里取 MXID 原值，不要自己编、不要填显示名、不要留空。' +
+            '网关用它记录本批消息的发起人，对方回执据此转回给你。',
+        },
       },
-      required: ['to', 'type', 'content'],
+      required: ['to', 'type', 'content', 'fromMxid'],
     },
   },
   {
@@ -251,7 +258,19 @@ async function imSend(
     parseMxcArg(content['mxc']);
   }
 
-  const res = await opts.gateway.sendRich({ to, type, content });
+  // B40-G08：发起人由智能体从【对话者】段取；缺省报错而不是静默丢，否则回执无主。
+  const fromMxid = nonEmptyString(args['fromMxid']);
+  if (fromMxid === null) {
+    throw new McpHandlerError(
+      'INVALID_INPUT',
+      'fromMxid is required: pass the current speaker MXID from the 【对话者】 section (e.g. @alice:hs)',
+    );
+  }
+  if (!fromMxid.startsWith('@')) {
+    throw new McpHandlerError('INVALID_INPUT', 'fromMxid must be a Matrix user id like @alice:hs');
+  }
+
+  const res = await opts.gateway.sendRich({ to, type, content, fromMxid });
   const sent = res.items.filter((item) => item.status === 'sent').length;
   const failed = res.items.filter((item) => item.status === 'failed');
   if (sent === 0) {
