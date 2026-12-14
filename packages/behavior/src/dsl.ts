@@ -114,8 +114,17 @@ function controlOf(inside: string): Segment | null {
   return { kind: 'pause', minMs: jittered.minMs, maxMs: jittered.maxMs };
 }
 
+/**
+ * 段正文成型：首尾各自裁掉空白。
+ *
+ * 尾部一直用 `\s`（含换行），首部过去只裁 `[ \t]` —— 模型输出以空行开头时，
+ * 段首的 `\n` 会原样带进 Matrix `body`（B37.5-G11：管家每条消息前面多一个空行）。
+ * 首段不走 `chunkText`（<4000 字符），所以必须在**这里**裁，而不是只在超长切分处裁。
+ *
+ * 只裁纯空白：`type:'form'` 的 ```` ```lt-form ````、chart/code 的首字符是可见字符，不受影响。
+ */
 function normalize(raw: string): string {
-  return raw.replace(/^[ \t]+/, '').replace(/\s+$/, '');
+  return raw.replace(/^[ \t\r\n]+/, '').replace(/\s+$/, '');
 }
 
 export function parseDsl(input: string): ParseResult {

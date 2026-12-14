@@ -105,3 +105,37 @@ describe('parseDsl', () => {
     ]);
   });
 });
+
+describe('B37.5-G11：段首空行', () => {
+  it('整段以空行开头时，段正文首部无换行', () => {
+    const result = parseDsl('\n\n第一段正文');
+    expect(result.segments).toEqual([{ kind: 'message', text: '第一段正文' }]);
+  });
+
+  it(':: 分段的每一段首部都不带空行', () => {
+    const result = parseDsl(':: 第一段\n::  \n\n第二段\n::\n\n\n第三段');
+    expect(result.segments.map((s) => (s.kind === 'message' ? s.text : ''))).toEqual([
+      '第一段',
+      '第二段',
+      '第三段',
+    ]);
+  });
+
+  it('CRLF 开头的段也裁干净', () => {
+    const result = parseDsl('\r\n\r\n正文');
+    expect(result.segments).toEqual([{ kind: 'message', text: '正文' }]);
+  });
+
+  it('form / code 这类以可见字符开头的正文不被裁', () => {
+    const form = '```lt-form\n{"id":"f1","title":"确认"}\n```';
+    expect(parseDsl(form).segments).toEqual([{ kind: 'message', text: form }]);
+    expect(parseDsl('\n\n' + form).segments).toEqual([{ kind: 'message', text: form }]);
+  });
+
+  it('段中间的换行与缩进原样保留（只裁首尾）', () => {
+    const body = '\n\n第一行\n  第二行缩进\n第三行';
+    expect(parseDsl(body).segments).toEqual([
+      { kind: 'message', text: '第一行\n  第二行缩进\n第三行' },
+    ]);
+  });
+});
