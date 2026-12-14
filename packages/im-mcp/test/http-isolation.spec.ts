@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
+
+/** B40-G08：im_send 必填的发起人（测试用）。 */
+const FROM_MXID = '@demo1:hs';
 import { GatewayApiError, type GatewayPort } from '../src/gateway-client.js';
 import {
   createImMcpHttpServer,
@@ -183,7 +186,7 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       'dsh-pilot',
       pilot.sessionId!,
       'im_send',
-      { to: [target], type: 'text', content: { text: 'hi' } },
+      { fromMxid: FROM_MXID, to: [target], type: 'text', content: { text: 'hi' } },
       11,
     );
     const opsCall = await callTool(
@@ -191,7 +194,7 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       'dsh-ops',
       ops.sessionId!,
       'im_send',
-      { to: [target], type: 'text', content: { text: 'hello' } },
+      { fromMxid: FROM_MXID, to: [target], type: 'text', content: { text: 'hello' } },
       12,
     );
     expect(pilotCall.res.status).toBe(200);
@@ -216,7 +219,7 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       'dsh-ops',
       pilot.sessionId!,
       'im_send',
-      { to: ['@alice:hs'], type: 'text', content: { text: 'hi' } },
+      { fromMxid: FROM_MXID, to: ['@alice:hs'], type: 'text', content: { text: 'hi' } },
       11,
     );
     expect(res.res.status).toBe(404);
@@ -245,6 +248,7 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       pilot.sessionId!,
       'im_send',
       {
+        fromMxid: FROM_MXID,
         to: ['@alice:hs'],
         type: 'text',
         content: { text: 'hi' },
@@ -432,7 +436,7 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       'dsh-pilot',
       pilot.sessionId!,
       'im_send',
-      { to: ['@alice:hs'], type: 'text', content: { text: 'hi' } },
+      { fromMxid: FROM_MXID, to: ['@alice:hs'], type: 'text', content: { text: 'hi' } },
       11,
     );
     expect(call.res.status).toBe(200);

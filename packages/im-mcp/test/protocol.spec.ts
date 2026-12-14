@@ -1,4 +1,7 @@
 import { PassThrough } from 'node:stream';
+
+/** B40-G08：im_send 必填的发起人（测试用）。 */
+const FROM_MXID = '@demo1:hs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   GatewayApiError,
@@ -201,7 +204,7 @@ describe('im-mcp 协议往返', () => {
     for (const banned of ['roomId', 'room_id', 'messages', 'path', 'filePath', 'target_mxid']) {
       expect(schema.properties).not.toHaveProperty(banned);
     }
-    expect(schema.required).toEqual(['to', 'type', 'content']);
+    expect(schema.required).toEqual(['to', 'type', 'content', 'fromMxid']);
 
     const filesTool = tools.find((t) => t.name === 'im_files')!;
     const filesSchema = filesTool.inputSchema as { properties: Record<string, unknown> };
@@ -215,6 +218,7 @@ describe('im-mcp 协议往返', () => {
   it('im_send type:text 两人：一次调用只打一次网关，to 原样透传，逐人回 event_id', async () => {
     const h = await makeHarness();
     const res = await call(h, 'im_send', {
+      fromMxid: FROM_MXID,
       to: ['@demo2:hs', '@demo3:hs'],
       type: 'text',
       content: { text: '明早 9:00 开会' },
@@ -243,6 +247,7 @@ describe('im-mcp 协议往返', () => {
   it('im_send type:text 超 20 字 → TEXT_TOO_LONG 且一次网关调用都没有', async () => {
     const h = await makeHarness();
     const res = await call(h, 'im_send', {
+      fromMxid: FROM_MXID,
       to: ['@demo2:hs'],
       type: 'text',
       content: { text: '一二三四五六七八九十一二三四五六七八九十一' },
@@ -258,6 +263,7 @@ describe('im-mcp 协议往返', () => {
     const h = await makeHarness();
     const longCode = `console.log('${'x'.repeat(200)}')`;
     const res = await call(h, 'im_send', {
+      fromMxid: FROM_MXID,
       to: ['@demo2:hs'],
       type: 'code',
       content: { language: 'js', code: longCode },
@@ -271,8 +277,8 @@ describe('im-mcp 协议往返', () => {
 
   it('im_send type:chart / form：content 原样交给网关（格式由网关产出）', async () => {
     const h = await makeHarness();
-    const chart = await call(h, 'im_send', { to: ['@demo2:hs'], type: 'chart', content: CHART_CONTENT }, 11);
-    const form = await call(h, 'im_send', { to: ['@demo2:hs'], type: 'form', content: FORM_CONTENT }, 12);
+    const chart = await call(h, 'im_send', { fromMxid: FROM_MXID, to: ['@demo2:hs'], type: 'chart', content: CHART_CONTENT }, 11);
+    const form = await call(h, 'im_send', { fromMxid: FROM_MXID, to: ['@demo2:hs'], type: 'form', content: FORM_CONTENT }, 12);
     expect((chart.result as Record<string, unknown>).isError).toBe(false);
     expect((form.result as Record<string, unknown>).isError).toBe(false);
     expect(h.gateway.calls.map((c) => c.body['type'])).toEqual(['chart', 'form']);
@@ -288,7 +294,7 @@ describe('im-mcp 协议往返', () => {
       const res = await call(
         h,
         'im_send',
-        { to: ['@demo2:hs'], type: 'file', content: { mxc, filename: 'a.png', mime: 'image/png' } },
+        { fromMxid: FROM_MXID, to: ['@demo2:hs'], type: 'file', content: { mxc, filename: 'a.png', mime: 'image/png' } },
         20 + index,
       );
       expect((res.result as Record<string, unknown>).isError).toBe(true);
@@ -299,7 +305,7 @@ describe('im-mcp 协议往返', () => {
     const ok = await call(
       h,
       'im_send',
-      { to: ['@demo2:hs'], type: 'file', content: { mxc: 'mxc://hs/abc123', mime: 'image/png' } },
+      { fromMxid: FROM_MXID, to: ['@demo2:hs'], type: 'file', content: { mxc: 'mxc://hs/abc123', mime: 'image/png' } },
       30,
     );
     expect((ok.result as Record<string, unknown>).isError).toBe(false);
@@ -311,11 +317,11 @@ describe('im-mcp 协议往返', () => {
   it('im_send 空 to / 超 20 人 / 非 mxid 收件人 → INVALID_INPUT 且不打网关', async () => {
     const h = await makeHarness();
     const cases: Array<Record<string, unknown>> = [
-      { to: [], type: 'text', content: { text: 'hi' } },
-      { to: Array.from({ length: 21 }, (_, i) => `@u${i}:hs`), type: 'text', content: { text: 'hi' } },
-      { to: ['!room:hs'], type: 'text', content: { text: 'hi' } },
-      { to: ['@u:hs'], type: 'nope', content: { text: 'hi' } },
-      { to: ['@u:hs'], type: 'text', content: 'hi' },
+      { fromMxid: FROM_MXID, to: [], type: 'text', content: { text: 'hi' } },
+      { fromMxid: FROM_MXID, to: Array.from({ length: 21 }, (_, i) => `@u${i}:hs`), type: 'text', content: { text: 'hi' } },
+      { fromMxid: FROM_MXID, to: ['!room:hs'], type: 'text', content: { text: 'hi' } },
+      { fromMxid: FROM_MXID, to: ['@u:hs'], type: 'nope', content: { text: 'hi' } },
+      { fromMxid: FROM_MXID, to: ['@u:hs'], type: 'text', content: 'hi' },
     ];
     for (const [index, args] of cases.entries()) {
       const res = await call(h, 'im_send', args, 40 + index);
@@ -337,7 +343,7 @@ describe('im-mcp 协议往返', () => {
         { targetMxid: input.to[1]!, status: 'failed', code: 'TARGET_NOT_ALLOWED' },
       ],
     });
-    const res = await call(h, 'im_send', { to: ['@a:hs', '@b:hs'], type: 'text', content: { text: 'hi' } });
+    const res = await call(h, 'im_send', { fromMxid: FROM_MXID, to: ['@a:hs', '@b:hs'], type: 'text', content: { text: 'hi' } });
     expect((res.result as Record<string, unknown>).isError).toBe(false);
     expect(callPayload(res)).toMatchObject({
       sent: 1,
@@ -362,7 +368,7 @@ describe('im-mcp 协议往返', () => {
         code: 'TARGET_NOT_ALLOWED',
       })),
     });
-    const res = await call(h, 'im_send', { to: ['@a:hs'], type: 'text', content: { text: 'hi' } });
+    const res = await call(h, 'im_send', { fromMxid: FROM_MXID, to: ['@a:hs'], type: 'text', content: { text: 'hi' } });
     expect((res.result as Record<string, unknown>).isError).toBe(true);
     expect(callPayload(res).error).toMatchObject({ code: 'TARGET_NOT_ALLOWED' });
     h.input.end();
@@ -478,6 +484,7 @@ describe('im-mcp 协议往返', () => {
   it('多传 agent_id / sender 被忽略，网关请求体不含该字段', async () => {
     const h = await makeHarness();
     const res = await call(h, 'im_send', {
+      fromMxid: FROM_MXID,
       to: ['@alice:hs'],
       type: 'text',
       content: { text: 'hi' },
@@ -498,7 +505,7 @@ describe('im-mcp 协议往返', () => {
     h.gateway.sendImpl = async () => {
       throw new GatewayApiError('TARGET_NOT_ALLOWED', 403, 'denied');
     };
-    const res = await call(h, 'im_send', { to: ['@alice:hs'], type: 'text', content: { text: 'hi' } });
+    const res = await call(h, 'im_send', { fromMxid: FROM_MXID, to: ['@alice:hs'], type: 'text', content: { text: 'hi' } });
     expect((res.result as Record<string, unknown>).isError).toBe(true);
     expect(callPayload(res).error).toMatchObject({ code: 'TARGET_NOT_ALLOWED' });
     h.input.end();
@@ -510,7 +517,7 @@ describe('im-mcp 协议往返', () => {
     h.gateway.sendImpl = async () => {
       throw new GatewayUnreachableError(new Error('ECONNREFUSED'));
     };
-    const res = await call(h, 'im_send', { to: ['@alice:hs'], type: 'text', content: { text: 'hi' } });
+    const res = await call(h, 'im_send', { fromMxid: FROM_MXID, to: ['@alice:hs'], type: 'text', content: { text: 'hi' } });
     expect((res.result as Record<string, unknown>).isError).toBe(true);
     expect(callPayload(res).error).toMatchObject({ code: 'GATEWAY_UNREACHABLE' });
     h.input.end();
