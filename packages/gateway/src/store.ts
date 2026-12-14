@@ -33,7 +33,21 @@ export interface IdentityRow {
   readonly enabled?: boolean;
 }
 
-/** dm_room_map 行：(agent, target mxid) → DM room_id。 */
+/**
+ * dm_room_map 行：(agent, target mxid) → 房间里最近一次**真正交互**的那间。
+ *
+ * B37.5-G12 语义变更（表名/结构不变，改的是含义）：
+ * **这张表现在是「该用户最近一次与智能体交互的房间」，不保证是 DM。**
+ * 用户删了会话（Element 本地隐藏、人还在房里）之后，回执要回他最后说话的那间；
+ * 群聊里 @ 智能体说话同样算一次交互，也会被记录成一行。
+ *
+ * 注意：群聊房间也会被记录。因此 im_send 主动发给某人时，若该人最近是在群里
+ * 与智能体交互，消息会发进群——群内可见。主动通知类消息的隐私边界由调用方保证。
+ *
+ * 只在入站**触发**（`decision.hit`）且智能体在房里时写入；群里闲聊（未 @）不写。
+ * 缓解路径（不在 B37.5-G12 实施）：拆 `dm_room`（真私聊）+ `last_active_room` 两列，
+ * 主动发送优先 `dm_room`。改动前请看 `known-limitation-group-leak` 用例。
+ */
 export interface DmRoomRow {
   readonly agentId: string;
   readonly targetMxid: string;
@@ -97,9 +111,19 @@ export interface Store {
   getIdentity(mxid: string): Promise<IdentityRow | null>;
   /** 仅内存实现提供，测试与本地排查用。 */
   listIdentities?(): Promise<readonly IdentityRow[]>;
-  /** DM 房间映射：(agent, target mxid) 未命中返回 null。 */
+  /**
+   * 「用户最近一次与智能体交互的房间」映射：(agent, target mxid) 未命中返回 null。
+   *
+   * B37.5-G12：命中值**可能是群聊房间**（用户在群里 @ 智能体说话），不保证是 DM；
+   * 详见 {@link DmRoomRow} 的语义说明与隐私边界。
+   */
   getDmRoom(agentId: string, targetMxid: string): Promise<DmRoomRow | null>;
-  /** 同键重复写覆盖 room_id，并刷新 updated_at。 */
+  /**
+   * 同键重复写覆盖 room_id，并刷新 updated_at。
+   *
+   * B37.5-G12：唯一写点是网关入站**触发**后（`app.ts` 的 `room.remember-active`），
+   * 无条件覆盖；这里存的是「最近一次交互的房间」，可能是群聊。
+   */
   putDmRoom(row: DmRoomRow): Promise<void>;
   /** 仅内存实现提供，测试与本地排查用。 */
   listDmRooms?(): Promise<readonly DmRoomRow[]>;

@@ -496,34 +496,6 @@ export class GatewayApp {
     if (!routed) return;
     const { agent: routedAgent, facts } = routed;
 
-    // B40-G08 / B37.5-G10：入站私聊即登记 (agent, 对话者) → roomId。
-    // 否则 fromMxid 校验（查 dm_room_map）对「第一次跟智能体说话的人」必然失败，
-    // 导致他第一句就让发通知时被 403。这里只登记、不建房（房间已经存在）。
-    //
-    // 无条件覆盖：入站消息是「这个人现在到底在哪间房」的**最新事实**，比表里的旧记录权威。
-    // 过去这里是 `if (!known)` —— 表里一旦有错的旧记录（内网：某人被挂在测试房），
-    // 命中也永不覆盖，出站就一直发错房。`putDmRoom` 本身是 upsert（有则改 roomId），
-    // 所以这里直接写；`known` 只用于日志（overwritten / previousRoomId），不再当写前判据。
-    if (facts.isDirect && facts.agentJoined) {
-      try {
-        const known = await this.deps.store.getDmRoom(routedAgent.id, event.sender);
-        await this.deps.store.putDmRoom({
-          agentId: routedAgent.id,
-          targetMxid: event.sender,
-          roomId: event.room_id,
-        });
-        this.deps.log?.('dm.remember-inbound', {
-          agentId: routedAgent.id,
-          targetMxid: event.sender,
-          roomId: event.room_id,
-          overwritten: known !== null,
-          ...(known && known.roomId !== event.room_id ? { previousRoomId: known.roomId } : {}),
-        });
-      } catch (err) {
-        // 登记失败不影响本次对话，只让后续 fromMxid 校验偏保守（拒）。
-        this.deps.log?.('dm.remember-inbound 失败', { error: (err as Error).message });
-      }
-    }
     const decision = evaluateTrigger({
       eventId: event.event_id,
       roomId: event.room_id,
@@ -542,6 +514,42 @@ export class GatewayApp {
     if (!decision.hit) {
       this.deps.log?.('未触发', { eventId: event.event_id, agentId: routedAgent.id, reason: decision.reason });
       return;
+    }
+
+    // B40-G08 / B37.5-G10 / B37.5-G12：登记「(agent, 对话者) → 房间里最近一次真正交互的那间」。
+    //
+    // 语义（G12 改写）：这张表记的不是「私聊房间」，而是**这个人最后在哪个房间跟我说话**——
+    // 他删了会话（Element 本地隐藏、人还在房里）之后，回执该回他最后说话的那间，
+    // 而不是表里停了几天的旧房。群聊里 @ 我说话同样算「跟我说话」，故不再限定 isDirect。
+    //
+    // 位置：必须在 `decision.hit === true` **之后**。判定前登记的话，群里某人随便闲聊一句
+    // （没 @ 智能体、房间也不在允许列表）也会把映射挪到群里，后续回执/主动消息就发进群了。
+    // 只有「我真的要回这条消息」才算一次交互。
+    //
+    // 保留 `facts.agentJoined`：智能体不在的房间里谈不上「跟我说话」（成员事实查不到/已被踢）。
+    //
+    // 无条件覆盖（#93 语义不变）：入站触发是「这人现在在哪间房」的**最新事实**，比旧记录权威。
+    // `putDmRoom` 是 upsert（有则改 roomId），`known` 只用于日志（overwritten / previousRoomId）。
+    if (facts.agentJoined) {
+      try {
+        const known = await this.deps.store.getDmRoom(routedAgent.id, event.sender);
+        await this.deps.store.putDmRoom({
+          agentId: routedAgent.id,
+          targetMxid: event.sender,
+          roomId: event.room_id,
+        });
+        this.deps.log?.('room.remember-active', {
+          agentId: routedAgent.id,
+          targetMxid: event.sender,
+          roomId: event.room_id,
+          direct: facts.isDirect,
+          overwritten: known !== null,
+          previousRoomId: known?.roomId,
+        });
+      } catch (err) {
+        // 登记失败不影响本次对话，只让后续 fromMxid 校验偏保守（拒）。
+        this.deps.log?.('room.remember-active 失败', { error: (err as Error).message });
+      }
     }
 
     const body = typeof content['body'] === 'string' ? content['body'] : '';

@@ -1,5 +1,9 @@
 /**
- * B37.5-G10：入站私聊**无条件覆盖** dm_room_map。
+ * B37.5-G10：入站**无条件覆盖** dm_room_map（G12 已把触发门槛与房间范围改宽，见下）。
+ *
+ * 说明（B37.5-G12）：本文件的靶子是「覆盖」这一半——命中旧记录也要写；
+ * 「什么时候算一次交互」（`decision.hit` 之后、群聊 @ 也算）改由
+ * `room-remember-active.spec.ts` 覆盖。日志名同步改成 `room.remember-active`。
  *
  * 现场：表里 `@zhangshuoyuan` 挂在测试房 `!YGuaz`（早期手工写进去的错记录），
  * 真实私聊在另一间房。旧实现 `if (!known) { putDmRoom(...) }` 命中就永不覆盖，
@@ -91,7 +95,7 @@ async function flush(clock: { advance(ms: number): void }) {
 }
 
 function rememberLogs(logs: Array<{ msg: string; meta?: Record<string, unknown> }>) {
-  return logs.filter((item) => item.msg === 'dm.remember-inbound');
+  return logs.filter((item) => item.msg === 'room.remember-active');
 }
 
 describe('入站私聊登记 dm_room_map（B37.5-G10）', () => {
@@ -140,13 +144,18 @@ describe('入站私聊登记 dm_room_map（B37.5-G10）', () => {
     expect(rows[0]?.roomId).toBe(room);
   });
 
-  it('非 DM 房间：不登记', async () => {
+  it('群聊未触发（未 @ 智能体）：不登记 / 不覆盖', async () => {
+    // B37.5-G12：群聊 @ 智能体**会**登记（那是「他最后在哪跟我说话」），
+    // 但闲聊（没 @）不该动映射——这里用「表里已有记录、闲聊后仍保持原样」锁住。
     const store = createMemoryStore();
+    const keep = `!group:${SERVER}`;
+    await store.putDmRoom({ agentId: AGENT_ID, targetMxid: ZHANG, roomId: keep });
     const { app } = await setup(GROUP, store);
 
-    await app.handleEvent(evt('$g10-4', `@dsh-pilot 看下这个`, `!group:${SERVER}`));
+    await app.handleEvent(evt('$g10-4', '看下这个（没 @ 智能体）', `!group-other:${SERVER}`));
 
-    expect(await store.listDmRooms!()).toHaveLength(0);
+    expect((await store.getDmRoom(AGENT_ID, ZHANG))?.roomId).toBe(keep);
+    expect(await store.listDmRooms!()).toHaveLength(1);
   });
 
   it('登记失败不阻断对话：turn 仍然发布', async () => {
@@ -164,6 +173,6 @@ describe('入站私聊登记 dm_room_map（B37.5-G10）', () => {
 
     expect(published).toHaveLength(1);
     expect(published[0]?.envelope.text).toBe('你好');
-    expect(logs.some((item) => item.msg === 'dm.remember-inbound 失败')).toBe(true);
+    expect(logs.some((item) => item.msg === 'room.remember-active 失败')).toBe(true);
   });
 });
