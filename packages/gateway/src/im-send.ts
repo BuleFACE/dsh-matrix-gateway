@@ -28,6 +28,7 @@ import { DM_MXID_RE, type DmService } from './dm-service.js';
 import { FileTooLargeError, formatBytes, type MediaTransport } from './files.js';
 import type { MatrixSender } from './matrix.js';
 import { newOutreachBatchId, type OutreachBatchService } from './outreach-batch.js';
+import type { Store } from './store.js';
 
 /** `type:'text'` 的字数上限（只约束 text；form/chart/code/html/file 不设此限）。 */
 export const IM_TEXT_MAX_CHARS = 20;
@@ -144,6 +145,17 @@ export interface ImSendServiceDeps {
    */
   readonly outreach?: Pick<OutreachBatchService, 'assertFrom' | 'record'>;
   readonly newBatchId?: () => string;
+  /**
+   * B37.5-G12：只读 `dm_room_map` 做**诊断**，不参与路由决策。
+   *
+   * 用途只有一个：本次 `ensureDm` 实际使用的房间与「该用户最近一次与智能体交互的房间」
+   * 不一致（或干脆没有记录）时，打一条 `im-send.room-mismatch` warn。
+   * 现场事故（回执发进用户已本地删除的旧房，`status=sent` 却"收不到"）排查了十几分钟，
+   * 有了这条 warn 下次 30 秒可判。**不阻断发送**，返回结构不变。
+   *
+   * 未接线 = 不打这条 warn，行为与接线前逐字一致。
+   */
+  readonly store?: Pick<Store, 'getDmRoom'>;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -418,6 +430,12 @@ export function createImSendService(deps: ImSendServiceDeps): ImSendService {
   const log = deps.log ?? ((msg: string, meta?: Record<string, unknown>) => console.error('[im-send]', msg, meta ?? {}));
   const txnId = deps.newTxnId ?? ((): string => `im-${randomUUID()}`);
 
+  // B37.5-G12：装配缺少 store ⇒ `im-send.room-mismatch` 诊断在生产**永远不会打**。
+  // 这是「测试绿、生产静默」的经典断点（G08 的 outreach 就是同一个形状），所以在这里
+  // 于构造时打一次显而易见的话，让运维在启动日志里就能看出诊断没接线。
+  // 只报一次：createImSendService 每进程只调一次，构造即一次性事件。
+  if (!deps.store) log('im-send.diagnostics-disabled', { missing: 'store', effect: 'im-send.room-mismatch muted' });
+
   function resolveSenderMxid(agentId: string): string {
     const agent = deps.agents.find((item) => item.id === agentId);
     if (!agent) throw new ImSendError('UNKNOWN_AGENT', 404, 'UNKNOWN_AGENT');
@@ -471,6 +489,25 @@ export function createImSendService(deps: ImSendServiceDeps): ImSendService {
           // 房间由网关管：有则复用、无则建；MCP 面与入参都没有 roomId。
           const room = await deps.dm.ensureDm({ agentId, targetMxid });
           roomId = room.roomId;
+          // B37.5-G12：诊断，不阻断——映射房 ≠ 本次发送房（含「映射为空」）时打 warn。
+          // 「映射房」现在可能是一间**群聊**（用户最后是在群里 @ 智能体说话的），
+          // 那时 ensureDm 复用它，消息就发进群；这条 warn 让这种情形在日志里一眼可见。
+          if (deps.store) {
+            try {
+              const known = await deps.store.getDmRoom(agentId, targetMxid);
+              if (known?.roomId !== room.roomId) {
+                log('im-send.room-mismatch', {
+                  agentId,
+                  targetMxid,
+                  mappedRoom: known?.roomId,
+                  usedRoom: room.roomId,
+                  kind: 'outreach',
+                });
+              }
+            } catch {
+              // 诊断自身失败不能影响发送（store 挂了也让消息照发）。
+            }
+          }
           const sent = await deps.sender.sendContent({
             roomId: room.roomId,
             content: built.content,

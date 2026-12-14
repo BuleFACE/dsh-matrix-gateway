@@ -280,6 +280,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
       serverName: config.matrix.serverName,
       maxChars: config.internal.dmMaxChars,
       outreach,
+      store,
       log,
     });
   }
