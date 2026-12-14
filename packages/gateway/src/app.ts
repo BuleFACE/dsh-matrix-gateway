@@ -340,6 +340,30 @@ export class GatewayApp {
     const routed = await this.routeAgent(event, content);
     if (!routed) return;
     const { agent: routedAgent, facts } = routed;
+
+    // B40-G08：入站私聊即登记 (agent, 对话者) → roomId。
+    // 否则 fromMxid 校验（查 dm_room_map）对「第一次跟智能体说话的人」必然失败，
+    // 导致他第一句就让发通知时被 403。这里只登记、不建房（房间已经存在）。
+    if (facts.isDirect && facts.agentJoined) {
+      try {
+        const known = await this.deps.store.getDmRoom(routedAgent.id, event.sender);
+        if (!known) {
+          await this.deps.store.putDmRoom({
+            agentId: routedAgent.id,
+            targetMxid: event.sender,
+            roomId: event.room_id,
+          });
+          this.deps.log?.('dm.remember-inbound', {
+            agentId: routedAgent.id,
+            targetMxid: event.sender,
+            roomId: event.room_id,
+          });
+        }
+      } catch (err) {
+        // 登记失败不影响本次对话，只让后续 fromMxid 校验偏保守（拒）。
+        this.deps.log?.('dm.remember-inbound 失败', { error: (err as Error).message });
+      }
+    }
     const decision = evaluateTrigger({
       eventId: event.event_id,
       roomId: event.room_id,
