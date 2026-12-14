@@ -126,10 +126,23 @@ describe('B37.5-G11：段首空行', () => {
     expect(result.segments).toEqual([{ kind: 'message', text: '正文' }]);
   });
 
-  it('form / code 这类以可见字符开头的正文不被裁', () => {
+  it('form（```lt-form 开头）不被裁', () => {
     const form = '```lt-form\n{"id":"f1","title":"确认"}\n```';
     expect(parseDsl(form).segments).toEqual([{ kind: 'message', text: form }]);
     expect(parseDsl('\n\n' + form).segments).toEqual([{ kind: 'message', text: form }]);
+  });
+
+  it('code（```js 开头）不被裁：首行不能变成空行', () => {
+    const code = '```js\nconsole.log(1)\n```';
+    expect(parseDsl(code).segments).toEqual([{ kind: 'message', text: code }]);
+    expect(parseDsl('\n\n' + code).segments).toEqual([{ kind: 'message', text: code }]);
+  });
+
+  it('正文中间的空行不被裁（只裁首尾）', () => {
+    const body = '\n\n第一段\n\n第二段\n\n第三段';
+    expect(parseDsl(body).segments).toEqual([
+      { kind: 'message', text: '第一段\n\n第二段\n\n第三段' },
+    ]);
   });
 
   it('段中间的换行与缩进原样保留（只裁首尾）', () => {

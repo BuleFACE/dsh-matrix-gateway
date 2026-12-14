@@ -87,7 +87,17 @@ describe('出站 body 前导空行（B37.5-G11）', () => {
     expect(await deliverText('\n\n' + form)).toEqual([form]);
   });
 
+  it('code 类型 body（```js 开头）不被误裁', async () => {
+    const code = '```js\nconsole.log(1)\n```';
+    expect(await deliverText(code)).toEqual([code]);
+    expect(await deliverText('\n\n' + code)).toEqual([code]);
+  });
+
   it('段中间的换行原样保留', async () => {
     expect(await deliverText('\n\n第一行\n第二行')).toEqual(['第一行\n第二行']);
+  });
+
+  it('正文中间的空行不被裁（只裁首尾）', async () => {
+    expect(await deliverText('\n\n第一段\n\n第二段')).toEqual(['第一段\n\n第二段']);
   });
 });
