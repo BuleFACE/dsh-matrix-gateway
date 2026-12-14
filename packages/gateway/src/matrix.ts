@@ -17,11 +17,25 @@ export interface MatrixSenderOptions {
 
 export interface SendMessageInput {
   readonly roomId: string;
+  /** 纯文本正文。**必填且语义不变**：content 缺省时就是 `{msgtype:'m.text', body:text}`。 */
   readonly text: string;
   readonly threadRoot?: string;
   /** 以哪个虚拟用户发（localpart 或完整 mxid）；缺省用 senderLocalpart。 */
   readonly sender?: string;
-  /** 幂等事务号；重放同一业务步骤时必须传同一个，服务端只落一条。 */
+  /** 幂等事务号；重放同一业务步骤时必须传同一个，服务端只落一条。语义不变。 */
+  readonly txnId?: string;
+  /**
+   * B40-G06 的**纯加法**可选覆盖：存在时用它作为 `m.room.message` 的完整 content
+   * （富消息的 `format`/`formatted_body` 与文件的 `m.file`/`m.image` 只能这样表达）。
+   * 缺省 ⇒ 行为与之前**逐字一致**；`text`/`txnId` 的必填性与语义都不动。
+   */
+  readonly content?: Record<string, unknown>;
+}
+
+export interface SendContentInput {
+  readonly roomId: string;
+  readonly content: Record<string, unknown>;
+  readonly sender?: string;
   readonly txnId?: string;
 }
 
@@ -70,6 +84,14 @@ export class MatrixSender {
   }
 
   async sendMessage(input: SendMessageInput): Promise<{ eventId: string }> {
+    if (input.content !== undefined) {
+      return this.sendContent({
+        roomId: input.roomId,
+        content: input.content,
+        ...(input.sender === undefined ? {} : { sender: input.sender }),
+        ...(input.txnId === undefined ? {} : { txnId: input.txnId }),
+      });
+    }
     const body: Record<string, unknown> = { msgtype: 'm.text', body: input.text };
     if (input.threadRoot) {
       body['m.relates_to'] = { rel_type: 'm.thread', event_id: input.threadRoot };
@@ -77,6 +99,20 @@ export class MatrixSender {
     const res = await this.put(
       `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.room.message/${input.txnId ?? this.txnId()}`,
       body,
+      input.sender,
+    );
+    return { eventId: String(res['event_id'] ?? '') };
+  }
+
+  /**
+   * 直接发一条完整 content 的 `m.room.message`（B40-G06 富消息 / 文件）；
+   * 与 `sendMessage` 同一端点、同一鉴权方式，只是不覆写 content。
+   * 既有 `sendMessage` 的纯文本行为一字未变。
+   */
+  async sendContent(input: SendContentInput): Promise<{ eventId: string }> {
+    const res = await this.put(
+      `/_matrix/client/v3/rooms/${encodeURIComponent(input.roomId)}/send/m.room.message/${input.txnId ?? this.txnId()}`,
+      input.content,
       input.sender,
     );
     return { eventId: String(res['event_id'] ?? '') };

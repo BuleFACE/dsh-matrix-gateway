@@ -8,7 +8,7 @@ import {
 /** 网关调用记录：agentId 只来自 URL 路径，便于断言身份归属。 */
 interface RecordedCall {
   readonly agentId: string;
-  readonly op: 'ensure' | 'send';
+  readonly op: 'send';
   readonly targetMxid: string;
   readonly text: string;
 }
@@ -18,38 +18,30 @@ interface GatewayFactory {
   readonly factory: (agentId: string) => GatewayPort;
 }
 
-function makeGatewayFactory(overrides?: {
-  readonly sendError?: Error;
-  readonly ensureError?: Error;
-}): GatewayFactory {
+function makeGatewayFactory(overrides?: { readonly sendError?: Error }): GatewayFactory {
   const calls: RecordedCall[] = [];
   const factory = (agentId: string): GatewayPort => ({
-    async ensureDm(targetMxid: string) {
-      calls.push({ agentId, op: 'ensure', targetMxid, text: '' });
-      if (overrides?.ensureError) throw overrides.ensureError;
-      return { agentId, targetMxid, roomId: '!r:hs', created: true };
-    },
-    async sendMessage(targetMxid: string, text: string) {
-      calls.push({ agentId, op: 'send', targetMxid, text });
+    async sendRich(input) {
+      const text = typeof input.content['text'] === 'string' ? input.content['text'] : '';
+      for (const targetMxid of input.to) calls.push({ agentId, op: 'send', targetMxid, text });
       if (overrides?.sendError) throw overrides.sendError;
       return {
         agentId,
-        targetMxid,
-        roomId: '!r:hs',
-        eventId: '$e1',
-        created: true,
-        textLength: text.length,
+        type: input.type,
+        items: input.to.map((targetMxid, index) => ({
+          targetMxid,
+          status: 'sent' as const,
+          roomId: '!r:hs',
+          eventId: `$e${index}`,
+          created: true,
+        })),
       };
     },
-    async notifyBatch(input) {
-      return {
-        batchId: 'ntf-20261211103000-a1b2c3d4',
-        expiresAt: '2026-12-12T10:30:00.000Z',
-        items: input.targets.map((targetMxid) => ({ targetMxid, status: 'sent' as const, eventId: '$n1' })),
-      };
+    async uploadMedia(input) {
+      return { mxc: 'mxc://hs/abc', sizeBytes: 1, mime: input.mime, filename: input.filename };
     },
-    async getNotificationStatus(batchId) {
-      return { batchId, items: [] };
+    async downloadMedia(mxc) {
+      return { mxc, mime: 'text/plain', sizeBytes: 2, text: 'hi', contentBase64: 'aGk=', truncated: false };
     },
   });
   return { calls, factory };
@@ -190,16 +182,16 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       h.base,
       'dsh-pilot',
       pilot.sessionId!,
-      'im_send_message',
-      { target_mxid: target, text: 'hi' },
+      'im_send',
+      { to: [target], type: 'text', content: { text: 'hi' } },
       11,
     );
     const opsCall = await callTool(
       h.base,
       'dsh-ops',
       ops.sessionId!,
-      'im_send_message',
-      { target_mxid: target, text: 'hello' },
+      'im_send',
+      { to: [target], type: 'text', content: { text: 'hello' } },
       12,
     );
     expect(pilotCall.res.status).toBe(200);
@@ -223,8 +215,8 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       h.base,
       'dsh-ops',
       pilot.sessionId!,
-      'im_send_message',
-      { target_mxid: '@alice:hs', text: 'hi' },
+      'im_send',
+      { to: ['@alice:hs'], type: 'text', content: { text: 'hi' } },
       11,
     );
     expect(res.res.status).toBe(404);
@@ -251,10 +243,11 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       h.base,
       'dsh-pilot',
       pilot.sessionId!,
-      'im_send_message',
+      'im_send',
       {
-        target_mxid: '@alice:hs',
-        text: 'hi',
+        to: ['@alice:hs'],
+        type: 'text',
+        content: { text: 'hi' },
         agent_id: 'evil',
         sender: '@evil:hs',
       },
@@ -438,8 +431,8 @@ describe('im-mcp HTTP 两 agent 隔离', () => {
       h.base,
       'dsh-pilot',
       pilot.sessionId!,
-      'im_send_message',
-      { target_mxid: '@alice:hs', text: 'hi' },
+      'im_send',
+      { to: ['@alice:hs'], type: 'text', content: { text: 'hi' } },
       11,
     );
     expect(call.res.status).toBe(200);

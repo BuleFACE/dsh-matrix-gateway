@@ -14,6 +14,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createInternalServer } from '../src/internal-http.js';
 import { createDmService } from '../src/dm-service.js';
 import { createDmRoomPrimitives } from '../src/dm-room.js';
+import { createMatrixMediaTransport } from '../src/files.js';
+import { createImSendService } from '../src/im-send.js';
 import { MatrixSender } from '../src/matrix.js';
 import { createMemoryStore, type Store } from '../src/store.js';
 
@@ -27,6 +29,7 @@ const SERVER_NAME = 'hs';
 const AGENT_ID = 'dsh-pilot';
 const AGENT_MXID = `@${AGENT_ID}:${SERVER_NAME}`;
 const TARGET = '@alice:hs';
+const TARGET2 = '@bob:hs';
 const DENY_TARGET = '@mallory:hs';
 const RPC_TIMEOUT_MS = 30_000;
 
@@ -265,9 +268,24 @@ beforeAll(async () => {
     store,
     rooms,
     sender,
-    allowlist: [TARGET],
+    allowlist: [TARGET, TARGET2],
     serverName: SERVER_NAME,
     agents: [{ id: AGENT_ID, localpart: AGENT_ID }],
+  });
+  // B40-G06：im_send 走的富消息服务（房间仍由 dm.ensureDm 解析）。
+  const imSend = createImSendService({
+    dm: service,
+    sender,
+    media: createMatrixMediaTransport({
+      baseUrl: hsUrl,
+      asToken: AS_TOKEN,
+      serverName: SERVER_NAME,
+      senderLocalpart: AGENT_ID,
+    }),
+    agents: [{ id: AGENT_ID, localpart: AGENT_ID }],
+    serverName: SERVER_NAME,
+    maxChars: 4000,
+    log: () => {},
   });
 
   // 真实内部 HTTP 端口
@@ -284,6 +302,12 @@ beforeAll(async () => {
         internalCalls += 1;
         return service.sendMessage(input);
       },
+      sendRich: async (input) => {
+        internalCalls += 1;
+        return imSend.send(input);
+      },
+      mediaUpload: async (input) => imSend.upload(input),
+      mediaDownload: async (input) => imSend.download(input),
     },
   });
   internalServer = internal.server;
@@ -316,17 +340,15 @@ function sendRecords(): FakeHsRecord[] {
 
 describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 MCP 子进程）', () => {
   it(
-    'tools/list 含 im_open_dm、im_send_message、im_notify_batch、im_notification_status，且 inputSchema additionalProperties:false',
+    'tools/list 恰为 im_send / im_files（B40-G06 两工具面），且 inputSchema additionalProperties:false',
     async () => {
       const result = (await pilot.request('tools/list')) as {
         tools: Array<{ name: string; inputSchema: { additionalProperties: boolean } }>;
       };
-      expect(result.tools.map((t) => t.name)).toEqual([
-        'im_open_dm',
-        'im_send_message',
-        'im_notify_batch',
-        'im_notification_status',
-      ]);
+      expect(result.tools.map((t) => t.name)).toEqual(['im_send', 'im_files']);
+      for (const legacy of ['im_open_dm', 'im_send_message', 'im_notify_batch', 'im_notification_status']) {
+        expect(result.tools.map((t) => t.name)).not.toContain(legacy);
+      }
       for (const tool of result.tools) {
         expect(tool.inputSchema.additionalProperties).toBe(false);
       }
@@ -335,13 +357,19 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
   );
 
   it(
-    '首次 im_open_dm → created:true、room_id 非空；createRoom 入参符合契约',
+    '首次 im_send → 网关内部 ensureDm 建房，返回非空 room_id / event_id；createRoom 入参符合契约',
     async () => {
       const before = createRoomRecords().length;
-      const { isError, payload } = await pilot.callTool('im_open_dm', { target_mxid: TARGET });
+      const { isError, payload } = await pilot.callTool('im_send', {
+        to: [TARGET],
+        type: 'text',
+        content: { text: 'hi' },
+      });
       expect(isError).toBe(false);
-      expect(payload.created).toBe(true);
-      expect(typeof payload.room_id === 'string' && payload.room_id.length > 0).toBe(true);
+      const items = payload.items as Array<Record<string, unknown>>;
+      expect(items).toHaveLength(1);
+      expect(typeof items[0]![ 'room_id' ] === 'string' && String(items[0]!['room_id']).length > 0).toBe(true);
+      expect(typeof items[0]!['event_id'] === 'string').toBe(true);
 
       const fresh = createRoomRecords().slice(before);
       expect(fresh).toHaveLength(1);
@@ -360,35 +388,42 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
   );
 
   it(
-    '第二次 im_open_dm → created:false、同一 room_id，createRoom 请求数仍为 1',
+    '第二次 im_send → 复用同一 room_id，createRoom 请求数仍为 1',
     async () => {
       const existing = await store.getDmRoom(AGENT_ID, TARGET);
       expect(existing).not.toBeNull();
-      const { isError, payload } = await pilot.callTool('im_open_dm', { target_mxid: TARGET });
+      const { isError, payload } = await pilot.callTool('im_send', {
+        to: [TARGET],
+        type: 'text',
+        content: { text: 'hi again' },
+      });
       expect(isError).toBe(false);
-      expect(payload.created).toBe(false);
-      expect(payload.room_id).toBe(existing?.roomId);
+      const items = payload.items as Array<Record<string, unknown>>;
+      expect(items[0]!['room_id']).toBe(existing?.roomId);
       expect(createRoomRecords()).toHaveLength(1);
     },
     { timeout: 30_000 },
   );
 
   it(
-    'im_send_message → 返回 event_id 与正确 text_length；发送身份是 @dsh-pilot:hs（不是 alice、不是 dsh-gateway）',
+    'im_send type:text → Matrix content 是 m.text 原文；发送身份是 @dsh-pilot:hs（不是 alice、不是 dsh-gateway）',
     async () => {
+      const before = sendRecords().length;
       const text = 'hello from dsh-pilot';
-      const { isError, payload } = await pilot.callTool('im_send_message', {
-        target_mxid: TARGET,
-        text,
+      const { isError, payload } = await pilot.callTool('im_send', {
+        to: [TARGET],
+        type: 'text',
+        content: { text },
       });
       expect(isError).toBe(false);
-      expect(typeof payload.event_id === 'string' && payload.event_id.length > 0).toBe(true);
-      expect(payload.text_length).toBe([...text].length);
+      const items = payload.items as Array<Record<string, unknown>>;
+      expect(typeof items[0]!['event_id'] === 'string' && String(items[0]!['event_id']).length > 0).toBe(true);
 
-      const sends = sendRecords();
+      const sends = sendRecords().slice(before);
       expect(sends).toHaveLength(1);
       expect(sends[0]?.userId).toBe(AGENT_MXID);
       expect(sends[0]?.authOk).toBe(true);
+      expect(sends[0]?.body).toEqual({ msgtype: 'm.text', body: text });
     },
     { timeout: 30_000 },
   );
@@ -397,7 +432,11 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
     '非白名单 @mallory:hs → isError:true、code TARGET_NOT_ALLOWED，createRoom 计数不变',
     async () => {
       const before = createRoomRecords().length;
-      const { isError, payload } = await pilot.callTool('im_open_dm', { target_mxid: DENY_TARGET });
+      const { isError, payload } = await pilot.callTool('im_send', {
+        to: [DENY_TARGET],
+        type: 'text',
+        content: { text: 'hi' },
+      });
       expect(isError).toBe(true);
       expect((payload.error as Record<string, unknown>).code).toBe('TARGET_NOT_ALLOWED');
       expect(createRoomRecords()).toHaveLength(before);
@@ -406,12 +445,13 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
   );
 
   it(
-    '4001 字符 → isError:true、code TEXT_TOO_LONG，内部端口没有收到任何请求',
+    'text 超 20 字 → isError:true、code TEXT_TOO_LONG，内部端口没有收到任何请求（一条都不发）',
     async () => {
       const beforeInternalCalls = internalCalls;
-      const { isError, payload } = await pilot.callTool('im_send_message', {
-        target_mxid: TARGET,
-        text: 'a'.repeat(4001),
+      const { isError, payload } = await pilot.callTool('im_send', {
+        to: [TARGET],
+        type: 'text',
+        content: { text: 'a'.repeat(21) },
       });
       expect(isError).toBe(true);
       expect((payload.error as Record<string, unknown>).code).toBe('TEXT_TOO_LONG');
@@ -426,12 +466,141 @@ describe('MG-09 IM DM 回环联调（真 Synapse 替身 + 真内部端口 + 真 
       const ghost = spawnMcp('dsh-ghost', internalUrl);
       try {
         await ghost.initialize();
-        const { isError, payload } = await ghost.callTool('im_open_dm', { target_mxid: TARGET });
+        const { isError, payload } = await ghost.callTool('im_send', {
+          to: [TARGET],
+          type: 'text',
+          content: { text: 'hi' },
+        });
         expect(isError).toBe(true);
         expect((payload.error as Record<string, unknown>).code).toBe('UNKNOWN_AGENT');
       } finally {
         ghost.kill();
       }
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    'im_send type:form → 真实 Matrix content 是 m.text，body 以 ```lt-form 代码块开头',
+    async () => {
+      const before = sendRecords().length;
+      const form = {
+        id: 'visit-approval-form',
+        title: '来访人员审批登记',
+        description: '请填写',
+        fields: [
+          { name: 'owner', label: '负责人', type: 'text', required: true },
+          { name: 'department', label: '部门', type: 'select', options: ['销售部', '研发部'], required: true },
+        ],
+      };
+      const { isError } = await pilot.callTool('im_send', { to: [TARGET], type: 'form', content: form });
+      expect(isError).toBe(false);
+
+      const sends = sendRecords().slice(before);
+      expect(sends).toHaveLength(1);
+      const body = sends[0]?.body as { msgtype: string; body: string };
+      expect(body.msgtype).toBe('m.text');
+      expect(body.body.startsWith('```lt-form\n')).toBe(true);
+      expect(body.body.endsWith('\n```')).toBe(true);
+      const payload = JSON.parse(body.body.slice('```lt-form\n'.length, -'\n```'.length)) as Record<string, unknown>;
+      expect(payload['id']).toBe('visit-approval-form');
+      expect(payload['fields']).toHaveLength(2);
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    'im_send type:chart → m.text，body 以 ```lt-chart 开头且 JSON 可回解',
+    async () => {
+      const before = sendRecords().length;
+      const chart = {
+        type: 'bar',
+        title: '各部门本月工单量',
+        unit: '单',
+        labels: ['销售部', '研发部'],
+        series: [{ name: '工单量', data: [500, 450] }],
+      };
+      const { isError } = await pilot.callTool('im_send', { to: [TARGET], type: 'chart', content: chart });
+      expect(isError).toBe(false);
+
+      const body = sendRecords().slice(before)[0]?.body as { msgtype: string; body: string };
+      expect(body.msgtype).toBe('m.text');
+      expect(body.body.startsWith('```lt-chart\n')).toBe(true);
+      const payload = JSON.parse(body.body.slice('```lt-chart\n'.length, -'\n```'.length)) as Record<string, unknown>;
+      expect(payload).toEqual(chart);
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    'im_send type:code → m.text，body 是 ```<language> 代码块；html → format + formatted_body',
+    async () => {
+      const before = sendRecords().length;
+      const code = await pilot.callTool('im_send', {
+        to: [TARGET],
+        type: 'code',
+        content: { language: 'ts', code: 'const a = 1;' },
+      });
+      expect(code.isError).toBe(false);
+      const html = await pilot.callTool('im_send', {
+        to: [TARGET],
+        type: 'html',
+        content: { html: '<b>你好</b>' },
+      });
+      expect(html.isError).toBe(false);
+
+      const sends = sendRecords().slice(before);
+      expect(sends).toHaveLength(2);
+      expect(sends[0]?.body).toEqual({ msgtype: 'm.text', body: '```ts\nconst a = 1;\n```' });
+      expect(sends[1]?.body).toEqual({
+        msgtype: 'm.text',
+        body: '你好',
+        format: 'org.matrix.custom.html',
+        formatted_body: '<b>你好</b>',
+      });
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    'im_send type:file（mxc → image/png）→ 真实 content 是 m.image，url 为 mxc://，info 齐',
+    async () => {
+      const before = sendRecords().length;
+      const { isError } = await pilot.callTool('im_send', {
+        to: [TARGET],
+        type: 'file',
+        content: { mxc: 'mxc://hs/AbC123', filename: 'a.png', mime: 'image/png', sizeBytes: 2048 },
+      });
+      expect(isError).toBe(false);
+
+      const body = sendRecords().slice(before)[0]?.body as Record<string, unknown>;
+      expect(body).toEqual({
+        msgtype: 'm.image',
+        body: 'a.png',
+        filename: 'a.png',
+        url: 'mxc://hs/AbC123',
+        info: { mimetype: 'image/png', size: 2048 },
+      });
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    'im_send 一次调用 to 两人 → 各 ensureDm 复用后各发 1 条（两次 true 聊天式连发）',
+    async () => {
+      const before = sendRecords().length;
+      const { isError, payload } = await pilot.callTool('im_send', {
+        to: [TARGET, TARGET2],
+        type: 'text',
+        content: { text: '明天三点开会' },
+      });
+      expect(isError).toBe(false);
+      const items = payload.items as Array<Record<string, unknown>>;
+      expect(items).toHaveLength(2);
+      expect(new Set(items.map((item) => item['room_id'])).size).toBe(2);
+      const sends = sendRecords().slice(before);
+      expect(sends).toHaveLength(2);
+      for (const record of sends) expect(record.userId).toBe(AGENT_MXID);
     },
     { timeout: 30_000 },
   );

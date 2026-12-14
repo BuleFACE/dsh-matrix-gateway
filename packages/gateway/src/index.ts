@@ -11,6 +11,8 @@ import {
   type DmServiceDeps,
 } from './dm-service.js';
 import { createAppServiceServer } from './http.js';
+import { createMatrixMediaTransport } from './files.js';
+import { createImSendService, type ImSendService } from './im-send.js';
 import { createInternalServer } from './internal-http.js';
 import { ensureConfiguredIdentities } from './identity.js';
 import { MatrixSender } from './matrix.js';
@@ -218,6 +220,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
   // 内部端口与通知服务只在显式配置 GW_INTERNAL_TOKEN 时创建；不启用时链路保持旧行为。
   let dm: DmService | undefined;
   let notifyService: NotifyService | undefined;
+  let imSend: ImSendService | undefined;
   if (config.internal.token !== undefined) {
     dm = createDmAssembly({
       store,
@@ -236,6 +239,27 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
       store,
       dm,
       agents: config.agents,
+      maxChars: config.internal.dmMaxChars,
+      log,
+    });
+    // B40-G06：富消息发送 + 媒体收发。房间仍由 dm.ensureDm 解析（入参无 roomId）；
+    // 媒体复用 files.ts 已导出的 transport（10MB 阈值与附件解析不改）。
+    imSend = createImSendService({
+      dm,
+      sender: new MatrixSender({
+        baseUrl: config.matrix.homeserverUrl,
+        asToken: config.matrix.asToken,
+        serverName: config.matrix.serverName,
+        senderLocalpart: config.matrix.senderLocalpart,
+      }),
+      media: createMatrixMediaTransport({
+        baseUrl: config.matrix.homeserverUrl,
+        asToken: config.matrix.asToken,
+        serverName: config.matrix.serverName,
+        senderLocalpart: config.matrix.senderLocalpart,
+      }),
+      agents: config.agents,
+      serverName: config.matrix.serverName,
       maxChars: config.internal.dmMaxChars,
       log,
     });
@@ -272,7 +296,8 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
   if (config.internal.token !== undefined) {
     const internalDm = dm;
     const internalNotify = notifyService;
-    if (!internalDm || !internalNotify) throw new Error('内部服务未初始化');
+    const internalSend = imSend;
+    if (!internalDm || !internalNotify || !internalSend) throw new Error('内部服务未初始化');
     internal = createInternalServer({
       host: config.http.host,
       port: config.internal.port,
@@ -282,6 +307,9 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
         sendMessage: (input) => internalDm.sendMessage(input),
         notifyBatch: (input) => internalNotify.notifyBatch(input),
         getNotifyStatus: (input) => internalNotify.getStatus(input),
+        sendRich: (input) => internalSend.send(input),
+        mediaUpload: (input) => internalSend.upload(input),
+        mediaDownload: (input) => internalSend.download(input),
       },
       log,
     });

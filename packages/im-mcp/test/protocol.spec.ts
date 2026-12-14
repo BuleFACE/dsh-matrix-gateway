@@ -3,72 +3,70 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   GatewayApiError,
   GatewayUnreachableError,
-  type EnsureDmResult,
   type GatewayPort,
-  type NotifyBatchRequest,
-  type NotifyBatchResult,
-  type NotificationStatusResult,
-  type SendMessageResult,
+  type ImSendRequest,
+  type ImSendResult,
+  type MediaDownloadResult,
+  type MediaUploadRequest,
+  type MediaUploadResult,
 } from '../src/gateway-client.js';
 import { runServer, type McpServerOptions } from '../src/mcp.js';
 
 interface RecordedCall {
-  readonly op: 'ensure' | 'send' | 'notify' | 'status';
+  readonly op: 'send' | 'upload' | 'download';
   readonly body: Record<string, unknown>;
 }
 
 class FakeGateway implements GatewayPort {
   readonly calls: RecordedCall[] = [];
-  ensureImpl: (target: string) => Promise<EnsureDmResult> = async () => ({
+  sendImpl: (input: ImSendRequest) => Promise<ImSendResult> = async (input) => ({
     agentId: 'dsh-pilot',
-    targetMxid: '@alice:hs',
-    roomId: '!r:hs',
-    created: true,
-  });
-  sendImpl: (target: string, text: string, txnId: string) => Promise<SendMessageResult> =
-    async () => ({
-      agentId: 'dsh-pilot',
-      targetMxid: '@alice:hs',
-      roomId: '!r:hs',
-      eventId: '$e1',
-      created: true,
-      textLength: 2,
-    });
-  notifyImpl: (input: NotifyBatchRequest) => Promise<NotifyBatchResult> = async (input) => ({
-    batchId: 'ntf-20261211103000-a1b2c3d4',
-    expiresAt: '2026-12-12T10:30:00.000Z',
-    items: input.targets.map((target, index) => ({
+    type: input.type,
+    items: input.to.map((target, index) => ({
       targetMxid: target,
       status: 'sent' as const,
-      eventId: `$n${index}`,
+      roomId: '!r:hs',
+      eventId: `$e${index}`,
+      created: true,
     })),
   });
-  statusImpl: (batchId: string) => Promise<NotificationStatusResult> = async (batchId) => ({
-    batchId,
-    items: [],
+  uploadImpl: (input: MediaUploadRequest) => Promise<MediaUploadResult> = async (input) => ({
+    mxc: 'mxc://hs/abc123',
+    sizeBytes: Buffer.from(input.contentBase64, 'base64').byteLength,
+    mime: input.mime,
+    filename: input.filename,
+  });
+  downloadImpl: (mxc: string) => Promise<MediaDownloadResult> = async (mxc) => ({
+    mxc,
+    mime: 'text/plain',
+    sizeBytes: 2,
+    filename: 'note.txt',
+    text: 'hi',
+    contentBase64: Buffer.from('hi').toString('base64'),
+    truncated: false,
   });
 
-  async ensureDm(target: string): Promise<EnsureDmResult> {
-    this.calls.push({ op: 'ensure', body: { agentId: 'dsh-pilot', targetMxid: target } });
-    return this.ensureImpl(target);
-  }
-
-  async sendMessage(target: string, text: string, txnId: string): Promise<SendMessageResult> {
+  async sendRich(input: ImSendRequest): Promise<ImSendResult> {
     this.calls.push({
       op: 'send',
-      body: { agentId: 'dsh-pilot', targetMxid: target, text, txnId },
+      body: {
+        agentId: 'dsh-pilot',
+        to: [...input.to],
+        type: input.type,
+        content: input.content,
+      },
     });
-    return this.sendImpl(target, text, txnId);
+    return this.sendImpl(input);
   }
 
-  async notifyBatch(input: NotifyBatchRequest): Promise<NotifyBatchResult> {
-    this.calls.push({ op: 'notify', body: { ...input } });
-    return this.notifyImpl(input);
+  async uploadMedia(input: MediaUploadRequest): Promise<MediaUploadResult> {
+    this.calls.push({ op: 'upload', body: { ...input } });
+    return this.uploadImpl(input);
   }
 
-  async getNotificationStatus(batchId: string): Promise<NotificationStatusResult> {
-    this.calls.push({ op: 'status', body: { batchId } });
-    return this.statusImpl(batchId);
+  async downloadMedia(mxc: string): Promise<MediaDownloadResult> {
+    this.calls.push({ op: 'download', body: { agentId: 'dsh-pilot', mxc } });
+    return this.downloadImpl(mxc);
   }
 }
 
@@ -115,6 +113,30 @@ function callPayload(res: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(content[0]!.text) as Record<string, unknown>;
 }
 
+async function call(h: Harness, name: string, args: Record<string, unknown>, id = 10) {
+  send(h, {
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  });
+  return nextLine(h);
+}
+
+const CHART_CONTENT = {
+  type: 'bar',
+  title: '各部门本月工单量',
+  unit: '单',
+  labels: ['销售部', '研发部'],
+  series: [{ name: '工单量', data: [500, 450] }],
+};
+
+const FORM_CONTENT = {
+  id: 'visit-approval-form',
+  title: '来访人员审批登记',
+  fields: [{ name: 'owner', label: '负责人', type: 'text', required: true }],
+};
+
 describe('im-mcp 协议往返', () => {
   it('initialize 回客户端协议版本，缺省 2024-11-05，带 capabilities 与 serverInfo', async () => {
     const h = await makeHarness();
@@ -149,17 +171,15 @@ describe('im-mcp 协议往返', () => {
     await h.server;
   });
 
-  it('tools/list 固定四个工具，inputSchema 均 additionalProperties:false', async () => {
+  it('tools/list 恰为 2 个工具（im_send / im_files），旧 4 名不出现', async () => {
     const h = await makeHarness();
     send(h, { jsonrpc: '2.0', id: 4, method: 'tools/list' });
     const res = await nextLine(h);
     const tools = (res.result as Record<string, unknown>).tools as Array<Record<string, unknown>>;
-    expect(tools.map((t) => t.name)).toEqual([
-      'im_open_dm',
-      'im_send_message',
-      'im_notify_batch',
-      'im_notification_status',
-    ]);
+    expect(tools.map((t) => t.name)).toEqual(['im_send', 'im_files']);
+    for (const legacy of ['im_open_dm', 'im_send_message', 'im_notify_batch', 'im_notification_status']) {
+      expect(tools.map((t) => t.name)).not.toContain(legacy);
+    }
     for (const tool of tools) {
       const schema = tool.inputSchema as Record<string, unknown>;
       expect(schema.additionalProperties).toBe(false);
@@ -168,232 +188,318 @@ describe('im-mcp 协议往返', () => {
     await h.server;
   });
 
-  it('im_open_dm 成功：出参字段映射，请求体不含身份参数', async () => {
+  it('im_send 入参 schema 不含 roomId / messages / path（房间由网关管）', async () => {
     const h = await makeHarness();
-    send(h, {
-      jsonrpc: '2.0',
-      id: 5,
-      method: 'tools/call',
-      params: { name: 'im_open_dm', arguments: { target_mxid: '@alice:hs' } },
-    });
+    send(h, { jsonrpc: '2.0', id: 41, method: 'tools/list' });
     const res = await nextLine(h);
-    const result = res.result as Record<string, unknown>;
-    expect(result.isError).toBe(false);
+    const tools = (res.result as Record<string, unknown>).tools as Array<Record<string, unknown>>;
+    const imSendTool = tools.find((t) => t.name === 'im_send')!;
+    const schema = imSendTool.inputSchema as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    for (const banned of ['roomId', 'room_id', 'messages', 'path', 'filePath', 'target_mxid']) {
+      expect(schema.properties).not.toHaveProperty(banned);
+    }
+    expect(schema.required).toEqual(['to', 'type', 'content']);
+
+    const filesTool = tools.find((t) => t.name === 'im_files')!;
+    const filesSchema = filesTool.inputSchema as { properties: Record<string, unknown> };
+    for (const banned of ['path', 'filePath', 'localPath', 'roomId']) {
+      expect(filesSchema.properties).not.toHaveProperty(banned);
+    }
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_send type:text 两人：一次调用只打一次网关，to 原样透传，逐人回 event_id', async () => {
+    const h = await makeHarness();
+    const res = await call(h, 'im_send', {
+      to: ['@demo2:hs', '@demo3:hs'],
+      type: 'text',
+      content: { text: '明早 9:00 开会' },
+    });
+    expect((res.result as Record<string, unknown>).isError).toBe(false);
     expect(callPayload(res)).toEqual({
-      room_id: '!r:hs',
-      created: true,
-      target_mxid: '@alice:hs',
+      type: 'text',
+      sent: 2,
+      failed: 0,
+      items: [
+        { to: '@demo2:hs', status: 'sent', room_id: '!r:hs', event_id: '$e0' },
+        { to: '@demo3:hs', status: 'sent', room_id: '!r:hs', event_id: '$e1' },
+      ],
     });
     expect(h.gateway.calls).toHaveLength(1);
-    const call = h.gateway.calls[0]!;
-    expect(call.op).toBe('ensure');
-    expect(call.body).toEqual({ agentId: 'dsh-pilot', targetMxid: '@alice:hs' });
-    expect(call.body).not.toHaveProperty('agent_id');
-    expect(call.body).not.toHaveProperty('sender');
+    const body = h.gateway.calls[0]!.body;
+    expect(body).toMatchObject({ type: 'text', to: ['@demo2:hs', '@demo3:hs'], content: { text: '明早 9:00 开会' } });
+    // 身份只来自服务端，不由参数给出；也不传房间号。
+    expect(body['agentId']).toBe('dsh-pilot');
+    expect(body).not.toHaveProperty('roomId');
+    expect(body).not.toHaveProperty('room_id');
     h.input.end();
     await h.server;
   });
 
-  it('im_send_message 成功：生成 txnId，回显 event_id 与 text_length', async () => {
+  it('im_send type:text 超 20 字 → TEXT_TOO_LONG 且一次网关调用都没有', async () => {
     const h = await makeHarness();
-    send(h, {
-      jsonrpc: '2.0',
-      id: 6,
-      method: 'tools/call',
-      params: { name: 'im_send_message', arguments: { target_mxid: '@alice:hs', text: 'hi' } },
+    const res = await call(h, 'im_send', {
+      to: ['@demo2:hs'],
+      type: 'text',
+      content: { text: '一二三四五六七八九十一二三四五六七八九十一' },
     });
-    const res = await nextLine(h);
-    const result = res.result as Record<string, unknown>;
-    expect(result.isError).toBe(false);
-    expect(callPayload(res)).toEqual({
-      room_id: '!r:hs',
-      event_id: '$e1',
-      target_mxid: '@alice:hs',
-      text_length: 2,
-    });
-    const call = h.gateway.calls[0]!;
-    expect(call.op).toBe('send');
-    expect(call.body).toMatchObject({ agentId: 'dsh-pilot', targetMxid: '@alice:hs', text: 'hi' });
-    expect(String(call.body.txnId)).toMatch(/^mcp-/);
-    expect(call.body).not.toHaveProperty('agent_id');
-    expect(call.body).not.toHaveProperty('sender');
-    h.input.end();
-    await h.server;
-  });
-
-  it('im_notify_batch 成功：映射 batch_id / expires_at / items，身份不来自参数', async () => {
-    const h = await makeHarness();
-    send(h, {
-      jsonrpc: '2.0',
-      id: 8,
-      method: 'tools/call',
-      params: {
-        name: 'im_notify_batch',
-        arguments: {
-          targets: ['@demo2:hs', '@demo3:hs'],
-          text: '明早 9:00 开会',
-          ttl_hours: 24,
-          tag: 'meeting',
-          agent_id: 'evil',
-        },
-      },
-    });
-    const res = await nextLine(h);
-    expect((res.result as Record<string, unknown>).isError).toBe(false);
-    expect(callPayload(res)).toEqual({
-      batch_id: 'ntf-20261211103000-a1b2c3d4',
-      expires_at: '2026-12-12T10:30:00.000Z',
-      items: [
-        { target_mxid: '@demo2:hs', status: 'sent', event_id: '$n0' },
-        { target_mxid: '@demo3:hs', status: 'sent', event_id: '$n1' },
-      ],
-    });
-    const call = h.gateway.calls[0]!;
-    expect(call.op).toBe('notify');
-    expect(call.body).toMatchObject({
-      targets: ['@demo2:hs', '@demo3:hs'],
-      text: '明早 9:00 开会',
-      ttlHours: 24,
-      tag: 'meeting',
-    });
-    expect(call.body).not.toHaveProperty('agent_id');
-    expect(call.body).not.toHaveProperty('agentId');
-    h.input.end();
-    await h.server;
-  });
-
-  it('im_notify_batch 参数校验：空 targets / 超 20 / 空 text / 超长 / 非法 ttl 都不打网关', async () => {
-    const h = await makeHarness(10);
-    const cases: Array<{ id: number; args: Record<string, unknown>; code: string }> = [
-      { id: 9, args: { targets: [], text: 'hi' }, code: 'INVALID_INPUT' },
-      { id: 10, args: { targets: Array.from({ length: 21 }, (_, i) => `@u${i}:hs`), text: 'hi' }, code: 'INVALID_INPUT' },
-      { id: 11, args: { targets: ['@u:hs'], text: '   ' }, code: 'INVALID_INPUT' },
-      { id: 12, args: { targets: ['@u:hs'], text: '12345678901' }, code: 'TEXT_TOO_LONG' },
-      { id: 13, args: { targets: ['@u:hs'], text: 'hi', ttl_hours: 0 }, code: 'INVALID_INPUT' },
-      { id: 14, args: { targets: ['@u:hs', ''], text: 'hi' }, code: 'INVALID_INPUT' },
-    ];
-    for (const item of cases) {
-      send(h, {
-        jsonrpc: '2.0',
-        id: item.id,
-        method: 'tools/call',
-        params: { name: 'im_notify_batch', arguments: item.args },
-      });
-      const res = await nextLine(h);
-      expect((res.result as Record<string, unknown>).isError).toBe(true);
-      expect(callPayload(res)).toMatchObject({ error: { code: item.code } });
-    }
-    expect(h.gateway.calls).toHaveLength(0);
-    h.input.end();
-    await h.server;
-  });
-
-  it('im_notification_status 成功：映射 replied 原文与时间', async () => {
-    const h = await makeHarness();
-    h.gateway.statusImpl = async (batchId) => ({
-      batchId,
-      items: [
-        {
-          targetMxid: '@demo2:hs',
-          status: 'replied',
-          eventId: '$n0',
-          replyText: '收到',
-          repliedAt: '2026-12-11T02:00:00.000Z',
-          expiresAt: '2026-12-12T10:30:00.000Z',
-        },
-        {
-          targetMxid: '@demo3:hs',
-          status: 'expired',
-          expiresAt: '2026-12-12T10:30:00.000Z',
-        },
-      ],
-    });
-    send(h, {
-      jsonrpc: '2.0',
-      id: 15,
-      method: 'tools/call',
-      params: { name: 'im_notification_status', arguments: { batch_id: 'ntf-1' } },
-    });
-    const res = await nextLine(h);
-    expect((res.result as Record<string, unknown>).isError).toBe(false);
-    expect(callPayload(res)).toEqual({
-      batch_id: 'ntf-1',
-      items: [
-        {
-          target_mxid: '@demo2:hs',
-          status: 'replied',
-          event_id: '$n0',
-          reply_text: '收到',
-          replied_at: '2026-12-11T02:00:00.000Z',
-          expires_at: '2026-12-12T10:30:00.000Z',
-        },
-        {
-          target_mxid: '@demo3:hs',
-          status: 'expired',
-          expires_at: '2026-12-12T10:30:00.000Z',
-        },
-      ],
-    });
-    const call = h.gateway.calls[0]!;
-    expect(call.op).toBe('status');
-    expect(call.body).toEqual({ batchId: 'ntf-1' });
-    h.input.end();
-    await h.server;
-  });
-
-  it('多传 agent_id / sender 被忽略，请求体不含该字段', async () => {
-    const h = await makeHarness();
-    send(h, {
-      jsonrpc: '2.0',
-      id: 7,
-      method: 'tools/call',
-      params: {
-        name: 'im_open_dm',
-        arguments: { target_mxid: '@alice:hs', agent_id: 'evil-agent', sender: '@evil:hs' },
-      },
-    });
-    const res = await nextLine(h);
-    expect((res.result as Record<string, unknown>).isError).toBe(false);
-    const call = h.gateway.calls[0]!;
-    expect(call.body).toEqual({ agentId: 'dsh-pilot', targetMxid: '@alice:hs' });
-    h.input.end();
-    await h.server;
-  });
-
-  it('TEXT_TOO_LONG：预检拦截，不发 HTTP', async () => {
-    const h = await makeHarness(10);
-    send(h, {
-      jsonrpc: '2.0',
-      id: 8,
-      method: 'tools/call',
-      params: {
-        name: 'im_send_message',
-        arguments: { target_mxid: '@alice:hs', text: '一二三四五六七八九十十一' },
-      },
-    });
-    const res = await nextLine(h);
-    const result = res.result as Record<string, unknown>;
-    expect(result.isError).toBe(true);
+    expect((res.result as Record<string, unknown>).isError).toBe(true);
     expect(callPayload(res).error).toMatchObject({ code: 'TEXT_TOO_LONG' });
     expect(h.gateway.calls).toHaveLength(0);
     h.input.end();
     await h.server;
   });
 
+  it('20 字上限只约束 text：code 正文超 20 字不被拦', async () => {
+    const h = await makeHarness();
+    const longCode = `console.log('${'x'.repeat(200)}')`;
+    const res = await call(h, 'im_send', {
+      to: ['@demo2:hs'],
+      type: 'code',
+      content: { language: 'js', code: longCode },
+    });
+    expect((res.result as Record<string, unknown>).isError).toBe(false);
+    expect(h.gateway.calls).toHaveLength(1);
+    expect(h.gateway.calls[0]!.body).toMatchObject({ type: 'code', content: { language: 'js', code: longCode } });
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_send type:chart / form：content 原样交给网关（格式由网关产出）', async () => {
+    const h = await makeHarness();
+    const chart = await call(h, 'im_send', { to: ['@demo2:hs'], type: 'chart', content: CHART_CONTENT }, 11);
+    const form = await call(h, 'im_send', { to: ['@demo2:hs'], type: 'form', content: FORM_CONTENT }, 12);
+    expect((chart.result as Record<string, unknown>).isError).toBe(false);
+    expect((form.result as Record<string, unknown>).isError).toBe(false);
+    expect(h.gateway.calls.map((c) => c.body['type'])).toEqual(['chart', 'form']);
+    expect(h.gateway.calls[0]!.body['content']).toEqual(CHART_CONTENT);
+    expect(h.gateway.calls[1]!.body['content']).toEqual(FORM_CONTENT);
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_send type:file 只吃 mxc；本地路径 / 裸 URL 直接拒且不打网关', async () => {
+    const h = await makeHarness();
+    for (const [index, mxc] of ['/tmp/a.png', 'http://example.com/a.png', 'mxc://hs/../etc/passwd'].entries()) {
+      const res = await call(
+        h,
+        'im_send',
+        { to: ['@demo2:hs'], type: 'file', content: { mxc, filename: 'a.png', mime: 'image/png' } },
+        20 + index,
+      );
+      expect((res.result as Record<string, unknown>).isError).toBe(true);
+      expect(['MXC_INVALID', 'INVALID_INPUT']).toContain((callPayload(res).error as { code: string }).code);
+    }
+    expect(h.gateway.calls).toHaveLength(0);
+
+    const ok = await call(
+      h,
+      'im_send',
+      { to: ['@demo2:hs'], type: 'file', content: { mxc: 'mxc://hs/abc123', mime: 'image/png' } },
+      30,
+    );
+    expect((ok.result as Record<string, unknown>).isError).toBe(false);
+    expect(h.gateway.calls).toHaveLength(1);
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_send 空 to / 超 20 人 / 非 mxid 收件人 → INVALID_INPUT 且不打网关', async () => {
+    const h = await makeHarness();
+    const cases: Array<Record<string, unknown>> = [
+      { to: [], type: 'text', content: { text: 'hi' } },
+      { to: Array.from({ length: 21 }, (_, i) => `@u${i}:hs`), type: 'text', content: { text: 'hi' } },
+      { to: ['!room:hs'], type: 'text', content: { text: 'hi' } },
+      { to: ['@u:hs'], type: 'nope', content: { text: 'hi' } },
+      { to: ['@u:hs'], type: 'text', content: 'hi' },
+    ];
+    for (const [index, args] of cases.entries()) {
+      const res = await call(h, 'im_send', args, 40 + index);
+      expect((res.result as Record<string, unknown>).isError).toBe(true);
+      expect(callPayload(res).error).toMatchObject({ code: 'INVALID_INPUT' });
+    }
+    expect(h.gateway.calls).toHaveLength(0);
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_send 部分失败：仍算成功返回，failed 计数与 code 可见', async () => {
+    const h = await makeHarness();
+    h.gateway.sendImpl = async (input) => ({
+      agentId: 'dsh-pilot',
+      type: input.type,
+      items: [
+        { targetMxid: input.to[0]!, status: 'sent', roomId: '!r:hs', eventId: '$e0' },
+        { targetMxid: input.to[1]!, status: 'failed', code: 'TARGET_NOT_ALLOWED' },
+      ],
+    });
+    const res = await call(h, 'im_send', { to: ['@a:hs', '@b:hs'], type: 'text', content: { text: 'hi' } });
+    expect((res.result as Record<string, unknown>).isError).toBe(false);
+    expect(callPayload(res)).toMatchObject({
+      sent: 1,
+      failed: 1,
+      items: [
+        { to: '@a:hs', status: 'sent', event_id: '$e0' },
+        { to: '@b:hs', status: 'failed', code: 'TARGET_NOT_ALLOWED' },
+      ],
+    });
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_send 全员失败：错误码透传（不再伪造成功）', async () => {
+    const h = await makeHarness();
+    h.gateway.sendImpl = async (input) => ({
+      agentId: 'dsh-pilot',
+      type: input.type,
+      items: input.to.map((target) => ({
+        targetMxid: target,
+        status: 'failed' as const,
+        code: 'TARGET_NOT_ALLOWED',
+      })),
+    });
+    const res = await call(h, 'im_send', { to: ['@a:hs'], type: 'text', content: { text: 'hi' } });
+    expect((res.result as Record<string, unknown>).isError).toBe(true);
+    expect(callPayload(res).error).toMatchObject({ code: 'TARGET_NOT_ALLOWED' });
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_files download：text/* 回正文，binary 回 base64', async () => {
+    const h = await makeHarness();
+    const text = await call(h, 'im_files', { direction: 'download', mxc: 'mxc://hs/abc123' });
+    expect(callPayload(text)).toEqual({
+      direction: 'download',
+      kind: 'text',
+      mxc: 'mxc://hs/abc123',
+      mime: 'text/plain',
+      sizeBytes: 2,
+      filename: 'note.txt',
+      truncated: false,
+      text: 'hi',
+    });
+
+    h.gateway.downloadImpl = async (mxc) => ({
+      mxc,
+      mime: 'image/png',
+      sizeBytes: 3,
+      filename: 'a.png',
+      contentBase64: Buffer.from([1, 2, 3]).toString('base64'),
+      truncated: false,
+    });
+    const binary = await call(h, 'im_files', { direction: 'download', mxc: 'mxc://hs/img1' }, 11);
+    expect(callPayload(binary)).toMatchObject({
+      direction: 'download',
+      kind: 'binary',
+      contentBase64: Buffer.from([1, 2, 3]).toString('base64'),
+    });
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_files download：非 mxc / 穿越路径 → MXC_INVALID 且不打网关', async () => {
+    const h = await makeHarness();
+    for (const [index, mxc] of ['https://example.com/a.txt', 'mxc://hs/%2e%2e/secret', '/tmp/a'].entries()) {
+      const res = await call(h, 'im_files', { direction: 'download', mxc }, 20 + index);
+      expect((res.result as Record<string, unknown>).isError).toBe(true);
+      expect(callPayload(res).error).toMatchObject({ code: 'MXC_INVALID' });
+    }
+    expect(h.gateway.calls).toHaveLength(0);
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_files upload：contentText 转 base64 上传，回 mxc 与 sizeBytes', async () => {
+    const h = await makeHarness();
+    const res = await call(h, 'im_files', {
+      direction: 'upload',
+      filename: 'note.txt',
+      mime: 'text/plain',
+      contentText: '你好',
+    });
+    expect((res.result as Record<string, unknown>).isError).toBe(false);
+    expect(callPayload(res)).toEqual({
+      direction: 'upload',
+      mxc: 'mxc://hs/abc123',
+      filename: 'note.txt',
+      mime: 'text/plain',
+      sizeBytes: 6,
+    });
+    const body = h.gateway.calls[0]!.body;
+    expect(body['contentBase64']).toBe(Buffer.from('你好', 'utf8').toString('base64'));
+    h.input.end();
+    await h.server;
+  });
+
+  it('im_files upload：>1 MiB → TOO_LARGE；带路径文件名 / 双份内容 → INVALID_INPUT；均不打网关', async () => {
+    const h = await makeHarness();
+    const tooLarge = await call(h, 'im_files', {
+      direction: 'upload',
+      filename: 'big.bin',
+      mime: 'application/octet-stream',
+      contentBase64: Buffer.alloc(1024 * 1024 + 1).toString('base64'),
+    });
+    expect(callPayload(tooLarge).error).toMatchObject({ code: 'TOO_LARGE' });
+
+    const withPath = await call(
+      h,
+      'im_files',
+      { direction: 'upload', filename: '../etc/passwd', mime: 'text/plain', contentText: 'x' },
+      11,
+    );
+    expect(callPayload(withPath).error).toMatchObject({ code: 'INVALID_INPUT' });
+
+    const both = await call(
+      h,
+      'im_files',
+      { direction: 'upload', filename: 'a.txt', contentText: 'x', contentBase64: 'eA==' },
+      12,
+    );
+    expect(callPayload(both).error).toMatchObject({ code: 'INVALID_INPUT' });
+
+    // 极端：base64 字符串本身 ~8 MiB（解码前就该拒，不能先解码）
+    const huge = await call(
+      h,
+      'im_files',
+      { direction: 'upload', filename: 'huge.bin', mime: 'application/octet-stream', contentBase64: 'A'.repeat(8 * 1024 * 1024) },
+      13,
+    );
+    expect(callPayload(huge).error).toMatchObject({ code: 'TOO_LARGE' });
+
+    expect(h.gateway.calls).toHaveLength(0);
+    h.input.end();
+    await h.server;
+  });
+
+  it('多传 agent_id / sender 被忽略，网关请求体不含该字段', async () => {
+    const h = await makeHarness();
+    const res = await call(h, 'im_send', {
+      to: ['@alice:hs'],
+      type: 'text',
+      content: { text: 'hi' },
+      agent_id: 'evil-agent',
+      sender: '@evil:hs',
+    });
+    expect((res.result as Record<string, unknown>).isError).toBe(false);
+    const body = h.gateway.calls[0]!.body;
+    expect(body['agentId']).toBe('dsh-pilot');
+    expect(body).not.toHaveProperty('agent_id');
+    expect(body).not.toHaveProperty('sender');
+    h.input.end();
+    await h.server;
+  });
+
   it('网关 403：isError 且 code 原样透传', async () => {
     const h = await makeHarness();
-    h.gateway.ensureImpl = async () => {
+    h.gateway.sendImpl = async () => {
       throw new GatewayApiError('TARGET_NOT_ALLOWED', 403, 'denied');
     };
-    send(h, {
-      jsonrpc: '2.0',
-      id: 9,
-      method: 'tools/call',
-      params: { name: 'im_open_dm', arguments: { target_mxid: '@alice:hs' } },
-    });
-    const res = await nextLine(h);
-    const result = res.result as Record<string, unknown>;
-    expect(result.isError).toBe(true);
+    const res = await call(h, 'im_send', { to: ['@alice:hs'], type: 'text', content: { text: 'hi' } });
+    expect((res.result as Record<string, unknown>).isError).toBe(true);
     expect(callPayload(res).error).toMatchObject({ code: 'TARGET_NOT_ALLOWED' });
     h.input.end();
     await h.server;
@@ -401,18 +507,11 @@ describe('im-mcp 协议往返', () => {
 
   it('网关不可达：code 为 GATEWAY_UNREACHABLE', async () => {
     const h = await makeHarness();
-    h.gateway.ensureImpl = async () => {
+    h.gateway.sendImpl = async () => {
       throw new GatewayUnreachableError(new Error('ECONNREFUSED'));
     };
-    send(h, {
-      jsonrpc: '2.0',
-      id: 10,
-      method: 'tools/call',
-      params: { name: 'im_open_dm', arguments: { target_mxid: '@alice:hs' } },
-    });
-    const res = await nextLine(h);
-    const result = res.result as Record<string, unknown>;
-    expect(result.isError).toBe(true);
+    const res = await call(h, 'im_send', { to: ['@alice:hs'], type: 'text', content: { text: 'hi' } });
+    expect((res.result as Record<string, unknown>).isError).toBe(true);
     expect(callPayload(res).error).toMatchObject({ code: 'GATEWAY_UNREACHABLE' });
     h.input.end();
     await h.server;
@@ -447,48 +546,30 @@ describe('im-mcp 协议往返', () => {
     await h.server;
   });
 
-  it('未知工具回 UNKNOWN_TOOL', async () => {
+  it('旧工具名不再注册：im_send_message / im_open_dm 一律 UNKNOWN_TOOL', async () => {
     const h = await makeHarness();
-    send(h, {
-      jsonrpc: '2.0',
-      id: 12,
-      method: 'tools/call',
-      params: { name: 'im_nope', arguments: {} },
-    });
-    const res = await nextLine(h);
-    expect((res.result as Record<string, unknown>).isError).toBe(true);
-    expect(callPayload(res).error).toMatchObject({ code: 'UNKNOWN_TOOL' });
-    h.input.end();
-    await h.server;
-  });
-
-  it('原型链键 constructor 不命中工具，不调 gateway', async () => {
-    const h = await makeHarness();
-    send(h, {
-      jsonrpc: '2.0',
-      id: 13,
-      method: 'tools/call',
-      params: { name: 'constructor', arguments: {} },
-    });
-    const res = await nextLine(h);
-    expect((res.result as Record<string, unknown>).isError).toBe(true);
-    expect(callPayload(res).error).toMatchObject({ code: 'UNKNOWN_TOOL' });
+    for (const [index, name] of [
+      'im_open_dm',
+      'im_send_message',
+      'im_notify_batch',
+      'im_notification_status',
+    ].entries()) {
+      const res = await call(h, name, { target_mxid: '@alice:hs', text: 'hi' }, 60 + index);
+      expect((res.result as Record<string, unknown>).isError).toBe(true);
+      expect(callPayload(res).error).toMatchObject({ code: 'UNKNOWN_TOOL' });
+    }
     expect(h.gateway.calls).toHaveLength(0);
     h.input.end();
     await h.server;
   });
 
-  it('原型链键 __proto__ 不命中工具，不调 gateway', async () => {
+  it('原型链键 constructor / __proto__ 不命中工具，不调 gateway', async () => {
     const h = await makeHarness();
-    send(h, {
-      jsonrpc: '2.0',
-      id: 14,
-      method: 'tools/call',
-      params: { name: '__proto__', arguments: {} },
-    });
-    const res = await nextLine(h);
-    expect((res.result as Record<string, unknown>).isError).toBe(true);
-    expect(callPayload(res).error).toMatchObject({ code: 'UNKNOWN_TOOL' });
+    for (const [index, name] of ['constructor', '__proto__', 'toString'].entries()) {
+      const res = await call(h, name, {}, 70 + index);
+      expect((res.result as Record<string, unknown>).isError).toBe(true);
+      expect(callPayload(res).error).toMatchObject({ code: 'UNKNOWN_TOOL' });
+    }
     expect(h.gateway.calls).toHaveLength(0);
     h.input.end();
     await h.server;

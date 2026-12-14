@@ -2,71 +2,70 @@
  * 网关内部 HTTP 客户端（红线 S4：本包不持 Homeserver/AS 凭据、不直连 Matrix
  *  Homeserver，只回连网关内部端口，不读取任何 Homeserver 侧环境变量）。
  *
- * 只走网关内部路由：
- *   POST /internal/im/dm/ensure   { agentId, targetMxid }
- *   POST /internal/im/messages    { agentId, targetMxid, text, txnId? }
- *   POST /internal/im/notify      { agentId, targets, text, ttlHours?, tag? }
- *   GET  /internal/im/notify/:batchId?agentId=
+ * 只走网关内部路由（B40-G06 起工具面只剩 2 个，旧 4 条 im-mcp 专用调用已删）：
+ *   POST /internal/im/send            { agentId, to, type, content }
+ *   POST /internal/im/media/upload    { agentId, filename, mime, contentBase64 }
+ *   POST /internal/im/media/download  { agentId, mxc }
+ *
+ * 入参不含 roomId：房间由网关按 `to` 解析/复用（智能体只说"发给谁"）。
  */
 
-export interface EnsureDmResult {
-  readonly agentId: string;
-  readonly targetMxid: string;
-  readonly roomId: string;
-  readonly created: boolean;
+/** type 枚举（以 issue #82 评论 7682859103 的最终裁决为准）。 */
+export const IM_MESSAGE_TYPES = ['text', 'form', 'chart', 'code', 'html', 'file'] as const;
+export type ImMessageType = (typeof IM_MESSAGE_TYPES)[number];
+
+export interface ImSendRequest {
+  /** 收件人（Matrix 用户 ID，形如 `@alice:hs`）；房间由网关管。 */
+  readonly to: readonly string[];
+  readonly type: ImMessageType;
+  readonly content: Record<string, unknown>;
 }
 
-export interface SendMessageResult {
-  readonly agentId: string;
-  readonly targetMxid: string;
-  readonly roomId: string;
-  readonly eventId: string;
-  readonly created: boolean;
-  readonly textLength: number;
-}
-
-export interface NotifyBatchRequest {
-  readonly targets: readonly string[];
-  readonly text: string;
-  readonly ttlHours?: number;
-  readonly tag?: string;
-}
-
-export interface NotifyBatchItemResult {
+export interface ImSendItemResult {
   readonly targetMxid: string;
   readonly status: 'sent' | 'failed';
+  readonly roomId?: string;
   readonly eventId?: string;
+  readonly created?: boolean;
   readonly code?: string;
   readonly message?: string;
 }
 
-export interface NotifyBatchResult {
-  readonly batchId: string;
-  readonly expiresAt: string;
-  readonly items: readonly NotifyBatchItemResult[];
+export interface ImSendResult {
+  readonly agentId: string;
+  readonly type: ImMessageType;
+  readonly items: readonly ImSendItemResult[];
 }
 
-export interface NotificationStatusItemResult {
-  readonly targetMxid: string;
-  readonly status: 'sent' | 'replied' | 'failed' | 'expired';
-  readonly eventId?: string;
-  readonly failCode?: string;
-  readonly replyText?: string;
-  readonly repliedAt?: string;
-  readonly expiresAt: string;
+export interface MediaUploadRequest {
+  readonly filename: string;
+  readonly mime: string;
+  readonly contentBase64: string;
 }
 
-export interface NotificationStatusResult {
-  readonly batchId: string;
-  readonly items: readonly NotificationStatusItemResult[];
+export interface MediaUploadResult {
+  readonly mxc: string;
+  readonly sizeBytes: number;
+  readonly mime: string;
+  readonly filename: string;
+}
+
+export interface MediaDownloadResult {
+  readonly mxc: string;
+  readonly mime: string;
+  readonly sizeBytes: number;
+  readonly filename?: string;
+  /** 仅 `text/*` 带正文。 */
+  readonly text?: string;
+  readonly contentBase64: string;
+  readonly truncated: boolean;
 }
 
 /** 网关端口抽象，便于协议层单测注入 fake 实现。 */
 export interface GatewayPort {
-  ensureDm(targetMxid: string): Promise<EnsureDmResult>;
-  sendMessage(targetMxid: string, text: string, txnId: string): Promise<SendMessageResult>;
-  notifyBatch(input: NotifyBatchRequest): Promise<NotifyBatchResult>;
-  getNotificationStatus(batchId: string): Promise<NotificationStatusResult>;
+  sendRich(input: ImSendRequest): Promise<ImSendResult>;
+  uploadMedia(input: MediaUploadRequest): Promise<MediaUploadResult>;
+  downloadMedia(mxc: string): Promise<MediaDownloadResult>;
 }
 
 /** 网关业务错误：错误码与 HTTP 状态原样透传。 */
@@ -116,37 +115,29 @@ export class GatewayClient implements GatewayPort {
     this.timeoutMs = options.timeoutMs ?? 20_000;
   }
 
-  ensureDm(targetMxid: string): Promise<EnsureDmResult> {
-    return this.post<EnsureDmResult>('/internal/im/dm/ensure', {
+  sendRich(input: ImSendRequest): Promise<ImSendResult> {
+    return this.post<ImSendResult>('/internal/im/send', {
       agentId: this.agentId,
-      targetMxid,
+      to: input.to,
+      type: input.type,
+      content: input.content,
     });
   }
 
-  sendMessage(targetMxid: string, text: string, txnId: string): Promise<SendMessageResult> {
-    return this.post<SendMessageResult>('/internal/im/messages', {
+  uploadMedia(input: MediaUploadRequest): Promise<MediaUploadResult> {
+    return this.post<MediaUploadResult>('/internal/im/media/upload', {
       agentId: this.agentId,
-      targetMxid,
-      text,
-      txnId,
+      filename: input.filename,
+      mime: input.mime,
+      contentBase64: input.contentBase64,
     });
   }
 
-  notifyBatch(input: NotifyBatchRequest): Promise<NotifyBatchResult> {
-    return this.post<NotifyBatchResult>('/internal/im/notify', {
+  downloadMedia(mxc: string): Promise<MediaDownloadResult> {
+    return this.post<MediaDownloadResult>('/internal/im/media/download', {
       agentId: this.agentId,
-      targets: input.targets,
-      text: input.text,
-      ...(input.ttlHours === undefined ? {} : { ttlHours: input.ttlHours }),
-      ...(input.tag === undefined ? {} : { tag: input.tag }),
+      mxc,
     });
-  }
-
-  getNotificationStatus(batchId: string): Promise<NotificationStatusResult> {
-    const query = new URLSearchParams({ agentId: this.agentId }).toString();
-    return this.get<NotificationStatusResult>(
-      `/internal/im/notify/${encodeURIComponent(batchId)}?${query}`,
-    );
   }
 
   private post<T>(path: string, body: Record<string, unknown>): Promise<T> {
@@ -155,10 +146,6 @@ export class GatewayClient implements GatewayPort {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-  }
-
-  private get<T>(path: string): Promise<T> {
-    return this.request<T>(path, { method: 'GET' });
   }
 
   private async request<T>(path: string, init: RequestInit): Promise<T> {

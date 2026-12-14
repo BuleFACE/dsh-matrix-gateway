@@ -58,4 +58,33 @@ describe('MatrixSender', () => {
     ).rejects.toThrow(/homeserver/);
     expect(vi.mocked(f)).not.toHaveBeenCalled();
   });
+
+  it('content 缺省：body 仍是 {msgtype:"m.text", body:text}（旧调用方逐字不变）', async () => {
+    const calls: Array<{ body: unknown }> = [];
+    const f = (async (_input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ body: JSON.parse(String(init?.body ?? '{}')) as unknown });
+      return new Response('{"event_id":"$e"}', { status: 200 });
+    }) as unknown as typeof fetch;
+    const s = new MatrixSender({ ...base, fetch: f, txnId: () => 't1' });
+    await s.sendMessage({ roomId: '!r:hs', text: 'hi', sender: 'dsh-pilot' });
+    expect(calls[0]?.body).toEqual({ msgtype: 'm.text', body: 'hi' });
+  });
+
+  it('content 存在：整条 content 覆盖（富消息/文件出口），txnId 语义不变', async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    const f = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) as unknown });
+      return new Response('{"event_id":"$e"}', { status: 200 });
+    }) as unknown as typeof fetch;
+    const s = new MatrixSender({ ...base, fetch: f, txnId: () => 't1' });
+    const content = {
+      msgtype: 'm.text',
+      body: 'plain',
+      format: 'org.matrix.custom.html',
+      formatted_body: '<b>plain</b>',
+    };
+    await s.sendMessage({ roomId: '!r:hs', text: 'plain', sender: 'dsh-pilot', content, txnId: 'txn-x' });
+    expect(calls[0]?.url).toContain('/send/m.room.message/txn-x');
+    expect(calls[0]?.body).toEqual(content);
+  });
 });
