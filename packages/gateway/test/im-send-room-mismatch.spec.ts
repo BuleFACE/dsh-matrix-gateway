@@ -7,6 +7,7 @@
  * 这里锁的是：映射房 ≠ 本次实际发送房（含「映射为空」）时打 `im-send.room-mismatch`；
  * 一致时**不打**；诊断自身失败也不影响发送（store 挂了一样发得出去）。
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { DmService } from '../src/dm-service.js';
 import type { MediaTransport } from '../src/files.js';
@@ -105,7 +106,7 @@ describe('im-send.room-mismatch 诊断 warn（B37.5-G12）', () => {
     expect(mismatchLogs(logs)).toHaveLength(0);
   });
 
-  it('未接线 store（老装配）：行为与接线前一致，只是没有这条 warn', async () => {
+  it('未接线 store（老装配）：行为不变，但构造时打一次 diagnostics-disabled（不许静默）', async () => {
     const { service, logs, sendContent } = build({ noStore: true });
 
     const result = await service.send({ agentId: AGENT, to: [ZHANG], type: 'text', content: { text: '你好' } });
@@ -113,5 +114,32 @@ describe('im-send.room-mismatch 诊断 warn（B37.5-G12）', () => {
     expect(sendContent).toHaveBeenCalledTimes(1);
     expect(result.items[0]?.status).toBe('sent');
     expect(mismatchLogs(logs)).toHaveLength(0);
+    // B37.5-G12：装配漏了 store 时不能静默——构造期打一次，启动日志就能看见诊断没接线
+    const disabled = logs.filter((item) => item.msg === 'im-send.diagnostics-disabled');
+    expect(disabled).toHaveLength(1);
+    expect(disabled[0]?.meta).toEqual({ missing: 'store', effect: 'im-send.room-mismatch muted' });
+  });
+
+  it('接线 store：构造期不打 diagnostics-disabled', () => {
+    const { logs } = build({ mapped: USED });
+    expect(logs.some((item) => item.msg === 'im-send.diagnostics-disabled')).toBe(false);
+  });
+});
+
+/**
+ * 装配层锁：`index.ts` 的 `createImSendService({...})` 入参里必须有 `store`。
+ *
+ * 为什么用源码断言：`bootstrap()` 要连 PG + NATS，单测里起不来；而「deps 少接一个键」
+ * 恰恰是本仓已经踩过两次的坑（G08 的 `outreach`、G12 的 `store`）——两次都是
+ * 「用例自己传了 mock，用例全绿，生产静默」。这条读源码的断言是唯一能在 CI 里
+ * 低成本拦住「有人把它删了」的手段；改装配就得同时改这里，成本极低。
+ */
+describe('装配层锁：index.ts 必须把 store 交给 createImSendService（B37.5-G12）', () => {
+  it('index.ts 的 createImSendService 入参含 store', () => {
+    const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+    const at = source.indexOf('createImSendService({');
+    expect(at).toBeGreaterThan(-1);
+    const call = source.slice(at, source.indexOf('});', at));
+    expect(call).toMatch(/^\s*store,\s*$/m);
   });
 });

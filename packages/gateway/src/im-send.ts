@@ -430,6 +430,12 @@ export function createImSendService(deps: ImSendServiceDeps): ImSendService {
   const log = deps.log ?? ((msg: string, meta?: Record<string, unknown>) => console.error('[im-send]', msg, meta ?? {}));
   const txnId = deps.newTxnId ?? ((): string => `im-${randomUUID()}`);
 
+  // B37.5-G12：装配缺少 store ⇒ `im-send.room-mismatch` 诊断在生产**永远不会打**。
+  // 这是「测试绿、生产静默」的经典断点（G08 的 outreach 就是同一个形状），所以在这里
+  // 于构造时打一次显而易见的话，让运维在启动日志里就能看出诊断没接线。
+  // 只报一次：createImSendService 每进程只调一次，构造即一次性事件。
+  if (!deps.store) log('im-send.diagnostics-disabled', { missing: 'store', effect: 'im-send.room-mismatch muted' });
+
   function resolveSenderMxid(agentId: string): string {
     const agent = deps.agents.find((item) => item.id === agentId);
     if (!agent) throw new ImSendError('UNKNOWN_AGENT', 404, 'UNKNOWN_AGENT');
