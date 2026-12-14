@@ -16,6 +16,7 @@ import { createDmService } from '../src/dm-service.js';
 import { createDmRoomPrimitives } from '../src/dm-room.js';
 import { createMatrixMediaTransport } from '../src/files.js';
 import { createImSendService } from '../src/im-send.js';
+import { createOutreachBatchService } from '../src/outreach-batch.js';
 import { MatrixSender } from '../src/matrix.js';
 import { createMemoryStore, type Store } from '../src/store.js';
 
@@ -278,8 +279,11 @@ beforeAll(async () => {
     agents: [{ id: AGENT_ID, localpart: AGENT_ID }],
   });
   // B40-G06：im_send 走的富消息服务（房间仍由 dm.ensureDm 解析）。
+  // B40-G08：fromMxid 校验与 outreach batch 落库依赖它；缺省时 im-send 会 fail-closed（一律 FROM_NOT_ALLOWED）。
+  const outreach = createOutreachBatchService({ store });
   const imSend = createImSendService({
     dm: service,
+    outreach,
     sender,
     media: createMatrixMediaTransport({
       baseUrl: hsUrl,
