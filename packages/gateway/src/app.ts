@@ -341,24 +341,29 @@ export class GatewayApp {
     if (!routed) return;
     const { agent: routedAgent, facts } = routed;
 
-    // B40-G08：入站私聊即登记 (agent, 对话者) → roomId。
+    // B40-G08 / B37.5-G10：入站私聊即登记 (agent, 对话者) → roomId。
     // 否则 fromMxid 校验（查 dm_room_map）对「第一次跟智能体说话的人」必然失败，
     // 导致他第一句就让发通知时被 403。这里只登记、不建房（房间已经存在）。
+    //
+    // 无条件覆盖：入站消息是「这个人现在到底在哪间房」的**最新事实**，比表里的旧记录权威。
+    // 过去这里是 `if (!known)` —— 表里一旦有错的旧记录（内网：某人被挂在测试房），
+    // 命中也永不覆盖，出站就一直发错房。`putDmRoom` 本身是 upsert（有则改 roomId），
+    // 所以这里直接写；`known` 只用于日志（overwritten / previousRoomId），不再当写前判据。
     if (facts.isDirect && facts.agentJoined) {
       try {
         const known = await this.deps.store.getDmRoom(routedAgent.id, event.sender);
-        if (!known) {
-          await this.deps.store.putDmRoom({
-            agentId: routedAgent.id,
-            targetMxid: event.sender,
-            roomId: event.room_id,
-          });
-          this.deps.log?.('dm.remember-inbound', {
-            agentId: routedAgent.id,
-            targetMxid: event.sender,
-            roomId: event.room_id,
-          });
-        }
+        await this.deps.store.putDmRoom({
+          agentId: routedAgent.id,
+          targetMxid: event.sender,
+          roomId: event.room_id,
+        });
+        this.deps.log?.('dm.remember-inbound', {
+          agentId: routedAgent.id,
+          targetMxid: event.sender,
+          roomId: event.room_id,
+          overwritten: known !== null,
+          ...(known && known.roomId !== event.room_id ? { previousRoomId: known.roomId } : {}),
+        });
       } catch (err) {
         // 登记失败不影响本次对话，只让后续 fromMxid 校验偏保守（拒）。
         this.deps.log?.('dm.remember-inbound 失败', { error: (err as Error).message });
