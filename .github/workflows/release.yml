@@ -72,6 +72,7 @@ jobs:
           docker buildx build \
             -f deploy/docker/Dockerfile \
             --platform linux/amd64,linux/arm64 \
+            --provenance=false --sbom=false \
             --tag "$IMG:$TAG" \
             --push .
           echo "pushed $IMG:$TAG (amd64+arm64)"
