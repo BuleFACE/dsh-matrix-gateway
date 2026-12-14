@@ -274,7 +274,9 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
         throw new NotifyError('INVALID_INPUT', 400, 'batchId is required');
       }
       const rows = await deps.store.listNotifyTasksByBatch(batchId);
-      const own = rows.filter((row) => row.agentId === agentId);
+      // B40-G08：im_send 的出站 batch 也落这张表，但它们是 outreach，不属于通知状态接口。
+      // 只认 kind='notify'（G08 之前的行没有该列，缺省即 notify）。
+      const own = rows.filter((row) => row.agentId === agentId && (row.kind ?? 'notify') === 'notify');
       if (own.length === 0) throw new NotifyError('NOT_FOUND', 404);
 
       return {

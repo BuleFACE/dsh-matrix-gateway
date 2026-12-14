@@ -348,6 +348,52 @@ describe('内部 HTTP：B40-G06 富消息与媒体路由', () => {
     });
   });
 
+  it('POST /internal/im/send 带 fromMxid：原样交给 handler；不给则入参里没有该键（B40-G08）', async () => {
+    const sendRich = vi.fn(async (input: { agentId: string; to: readonly string[]; type: string; fromMxid?: string }) => ({
+      agentId: input.agentId,
+      type: input.type as 'text',
+      items: input.to.map((targetMxid) => ({ targetMxid, status: 'sent' as const, eventId: '$e1' })),
+      ...(input.fromMxid === undefined ? {} : { batchId: 'otr-1' }),
+    }));
+    const s = await start(makeHandlers({ sendRich }));
+    closer = s.close;
+
+    const withFrom = await post(
+      s.base,
+      '/internal/im/send',
+      { agentId: 'dsh-pilot', to: ['@b:hs'], type: 'text', content: { text: 'hi' }, fromMxid: '@a:hs' },
+      { 'X-Internal-Token': TOKEN },
+    );
+    expect(withFrom.status).toBe(200);
+    expect(await withFrom.json()).toMatchObject({ batchId: 'otr-1' });
+    expect(sendRich).toHaveBeenLastCalledWith({
+      agentId: 'dsh-pilot',
+      to: ['@b:hs'],
+      type: 'text',
+      content: { text: 'hi' },
+      fromMxid: '@a:hs',
+    });
+
+    const withoutFrom = await post(
+      s.base,
+      '/internal/im/send',
+      { agentId: 'dsh-pilot', to: ['@b:hs'], type: 'text', content: { text: 'hi' } },
+      { 'X-Internal-Token': TOKEN },
+    );
+    expect(withoutFrom.status).toBe(200);
+    // 旧调用方：入参里不出现 fromMxid 键（不是 undefined 占位）
+    expect(Object.keys(sendRich.mock.calls[1]![0] as object)).toEqual(['agentId', 'to', 'type', 'content']);
+
+    const bad = await post(
+      s.base,
+      '/internal/im/send',
+      { agentId: 'dsh-pilot', to: ['@b:hs'], type: 'text', content: { text: 'hi' }, fromMxid: '' },
+      { 'X-Internal-Token': TOKEN },
+    );
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } });
+  });
+
   it('POST /internal/im/send 入参不合法 400（缺 to / 空 to / 超 20 人 / content 非对象 / type 非字符串）', async () => {
     const s = await start(makeHandlers({ sendRich: vi.fn() }));
     closer = s.close;

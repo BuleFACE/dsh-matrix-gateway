@@ -7,6 +7,20 @@
  * 注意：JetStream 不允许 subject 重叠，`dsh.org.>` 只有 ORG_EVENTS 一条流。
  * 新建流必须显式 allow_msg_ttl，否则 TTL 头被忽略。
  */
+
+/**
+ * B40-G08：这条入站消息是对「哪一批 im_send 出站」的回复。
+ *
+ * 只在命中「未回执、未过期、且记了发起人」的 outreach batch 时出现；
+ * 未命中 ⇒ 信封不带 `replyContext` 键（与 G08 之前的行为逐字一致）。
+ */
+export interface InboundReplyContext {
+  readonly batchId: string;
+  readonly fromMxid: string;
+  /** 该批出站的落库时间（ISO8601）。 */
+  readonly sentAt: string;
+}
+
 export interface InboundEnvelope {
   readonly schemaVersion: '1.0';
   readonly kind: 'im.inbound';
@@ -41,6 +55,14 @@ export interface InboundEnvelope {
     readonly size?: number;
     readonly mime?: string;
   }[];
+  /**
+   * B40-G08：回执上下文——「这条是对 A 的哪批出站的回复」。
+   *
+   * 与 `speaker` / `attachments` 是**同一个信封扩展对象上的并列可选键**：
+   * `speaker`/`attachments` 将由 `B40-G07` 在本对象上同形状追加，
+   * 不得另开字段路径（不要新增 `reply`、`context` 之类的第二个入口）。
+   */
+  readonly replyContext?: InboundReplyContext;
 }
 
 /** 规范：subject 与信封必须由同一处构造，避免前缀漂移。 */
@@ -70,6 +92,8 @@ export interface BuildEnvelopeInput {
     readonly size?: number;
     readonly mime?: string;
   }[];
+  /** B40-G08：命中未回执的 outreach batch 时才带；缺省＝信封不带该键。 */
+  readonly replyContext?: InboundReplyContext;
 }
 
 /** 纯函数：把一次触发拼成信封。时间一律 ISO8601。 */
@@ -97,6 +121,7 @@ export function buildInboundEnvelope(input: BuildEnvelopeInput): InboundEnvelope
     occurredAt: occurredAt.toISOString(),
     deadline: deadline.toISOString(),
     ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+    ...(input.replyContext ? { replyContext: input.replyContext } : {}),
   };
 }
 

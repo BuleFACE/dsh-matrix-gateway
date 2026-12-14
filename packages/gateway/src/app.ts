@@ -1,9 +1,16 @@
 import { type Clock, Merger, type MergedTurn, type Rng, systemClock } from '@dsh-matrix/behavior';
-import { buildInboundEnvelope, inboundSubject, type InboundEnvelope, type Publisher } from './bus.js';
+import {
+  buildInboundEnvelope,
+  inboundSubject,
+  type InboundEnvelope,
+  type InboundReplyContext,
+  type Publisher,
+} from './bus.js';
 import type { AgentSpec, GatewayConfig } from './config.js';
 import { composeTurnText, parseMatrixAttachments } from './files.js';
 import type { MatrixEvent } from './http.js';
 import type { NotifyService } from './notify-service.js';
+import type { OutreachBatchService } from './outreach-batch.js';
 import type { PlatformClient } from './platform.js';
 import type { RoomDirectory, RoomFacts } from './room.js';
 import { agentMxid, bodyMentionedAgents, eligibleAgents, mentionedAgents, uniqueDmAgent } from './routing.js';
@@ -30,16 +37,26 @@ export interface GatewayAppDeps {
   readonly metrics?: { inc(name: string, labels?: Record<string, string>, delta?: number): void };
   /** MG-12：通知回执打标；未接线时不影响入站链路。 */
   readonly notify?: Pick<NotifyService, 'markReplied'>;
+  /**
+   * B40-G08：outreach batch 回执认领；未接线时信封不带 `replyContext`
+   * （行为与 G08 之前逐字一致）。
+   */
+  readonly outreach?: Pick<OutreachBatchService, 'claimReply'>;
 }
 
 /** 线程/私聊里发这些词即视为取消当前 run。 */
 const CANCEL_WORDS = new Set(['取消', '停止', '/cancel', '/stop', 'cancel', 'stop']);
+
+/** 待挂回执上下文的条数上限（只为兜底内存；正常一条消息对应一条）。 */
+const REPLY_CONTEXT_MAX_ENTRIES = 1024;
 
 export class GatewayApp {
   private readonly deps: GatewayAppDeps;
   private readonly clock: Clock;
   private readonly merger: Merger;
   private readonly lastAgent = new Map<string, string>();
+  /** B40-G08：event_id → 该事件的回执上下文（turn flush 时取走）。 */
+  private readonly replyContexts = new Map<string, InboundReplyContext>();
 
   constructor(deps: GatewayAppDeps) {
     this.deps = deps;
@@ -203,22 +220,69 @@ export class GatewayApp {
 
   /** 通知回执：按房间+回复人打标；失败只记日志，绝不阻断 turn 发布。 */
   private async markNotifyReply(event: MatrixEvent, content: Record<string, unknown>): Promise<void> {
-    if (!this.deps.notify) return;
     const body = typeof content['body'] === 'string' ? content['body'] : '';
+
+    if (this.deps.notify) {
+      try {
+        await this.deps.notify.markReplied({
+          roomId: event.room_id,
+          targetMxid: event.sender,
+          replyText: body,
+          replyEventId: event.event_id,
+        });
+      } catch (err) {
+        // 不打印正文；只记事件与错误，供分诊。
+        this.deps.log?.('通知回执打标失败', {
+          eventId: event.event_id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // B40-G08：这条是不是对「A 的某批 im_send 出站」的回复？命中就记下来，
+    // 等这次触发真正 flush 成 turn 时挂到信封上（合并窗口内的多条取最后一条）。
+    if (!this.deps.outreach) return;
     try {
-      await this.deps.notify.markReplied({
+      const ctx = await this.deps.outreach.claimReply({
         roomId: event.room_id,
         targetMxid: event.sender,
         replyText: body,
         replyEventId: event.event_id,
       });
+      if (ctx) this.rememberReplyContext(event.event_id, ctx);
     } catch (err) {
-      // 不打印正文；只记事件与错误，供分诊。
-      this.deps.log?.('通知回执打标失败', {
+      // 认领失败（DB 抖动等）只降级成「不带 replyContext」，不阻断 turn。
+      this.deps.log?.('回执上下文认领失败', {
         eventId: event.event_id,
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  /**
+   * 记下「该矩阵事件是一次出站的回执」。按 event_id 存，因为回执打标发生在
+   * 合并窗口之前，而信封在 flush 之后才拼；turn.publish 时按 messageIds 取回。
+   *
+   * 上限只为兜底：没触发/没入队的消息不会进 onTurn，不能让 Map 无限长。
+   */
+  private rememberReplyContext(eventId: string, ctx: InboundReplyContext): void {
+    this.replyContexts.set(eventId, ctx);
+    while (this.replyContexts.size > REPLY_CONTEXT_MAX_ENTRIES) {
+      const oldest = this.replyContexts.keys().next().value;
+      if (oldest === undefined) break;
+      this.replyContexts.delete(oldest);
+    }
+  }
+
+  /** 取回并清掉这次 turn 覆盖到的回执上下文；多条命中时取最后一条（最新）。 */
+  private takeReplyContext(messageIds: readonly string[]): InboundReplyContext | undefined {
+    let found: InboundReplyContext | undefined;
+    for (const id of messageIds) {
+      const ctx = this.replyContexts.get(id);
+      if (ctx) found = ctx;
+      this.replyContexts.delete(id);
+    }
+    return found;
   }
 
   async handleTransaction(_txnId: string, events: readonly MatrixEvent[]): Promise<void> {
@@ -344,6 +408,8 @@ export class GatewayApp {
       return;
     }
     const removed = this.merger.removeMessage(this.deps.config.bus.orgId, target);
+    // 被撤回的消息不会再 flush 成 turn：顺手丢掉它的回执上下文，别留悬垂项。
+    this.replyContexts.delete(target);
     this.deps.log?.('消息撤回', { target, removed });
     await this.audit({
       traceId: event.event_id,
@@ -367,6 +433,7 @@ export class GatewayApp {
     const agentPreset = agent?.preset;
 
     const mapKey = sessionMapKey(agentId, roomId, threadRoot, senderMxid);
+    const replyContext = this.takeReplyContext(turn.messageIds);
 
     let sessionId = (await this.deps.store.getSession(mapKey))?.sessionId;
     if (!sessionId) {
@@ -397,6 +464,7 @@ export class GatewayApp {
       text: composeTurnText(turn.text, turn.attachments),
       occurredAt: this.clock.now(),
       ttlSeconds: this.deps.config.bus.inboundTtlSeconds,
+      ...(replyContext === undefined ? {} : { replyContext }),
       ...(turn.attachments.length > 0
         ? {
             attachments: turn.attachments.map((a) => ({
@@ -427,6 +495,7 @@ export class GatewayApp {
         textLength: envelope.text.length,
         messageCount: turn.messageIds.length,
         attachmentCount: turn.attachments.length,
+        hasReplyContext: replyContext !== undefined,
       },
     });
     this.deps.metrics?.inc('gateway_turns_published_total');
