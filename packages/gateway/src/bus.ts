@@ -43,6 +43,14 @@ export interface InboundEnvelope {
     readonly roomId: string;
     readonly threadRoot: string;
     readonly senderMxid: string;
+    /**
+     * B37.5-G09：发送者的显示名（Matrix profile 的 `displayname`）。
+     *
+     * **取不到就省略该键**：不写空串、不写 mxid、不写 localpart 兜底——
+     * 平台侧据此判断「有没有可展示的人名」，有名字就用人名，没有就自己决定怎么显示。
+     * `senderMxid` 语义不变（仍是完整 mxid）。
+     */
+    readonly senderDisplayName?: string;
   };
   readonly sessionId: string;
   readonly userId: string;
@@ -83,6 +91,10 @@ export interface BuildEnvelopeInput {
   readonly roomId: string;
   readonly threadRoot: string;
   readonly senderMxid: string;
+  /**
+   * B37.5-G09：发送者显示名。缺省/空串＝信封不带 `matrix.senderDisplayName` 键。
+   */
+  readonly senderDisplayName?: string;
   readonly text: string;
   readonly occurredAt: number;
   readonly ttlSeconds: number;
@@ -114,6 +126,8 @@ export function buildInboundEnvelope(input: BuildEnvelopeInput): InboundEnvelope
       roomId: input.roomId,
       threadRoot: input.threadRoot,
       senderMxid: input.senderMxid,
+      // 取不到显示名就省略该键（不是空串）：平台侧据此判断有没有人名可用。
+      ...(input.senderDisplayName ? { senderDisplayName: input.senderDisplayName } : {}),
     },
     sessionId: input.sessionId,
     userId: input.userId,

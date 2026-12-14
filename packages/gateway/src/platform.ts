@@ -28,6 +28,11 @@ export interface OpenSessionInput {
   readonly resume?: boolean;
   /** 允许空串：preset 未定时不传这个字段。 */
   readonly preset?: string;
+  /**
+   * B37.5-G09：说话人的显示名（信封 `matrix.senderDisplayName` 原样下递）。
+   * 与 `userId` 同级、**不进** `metadata`；缺省/空串＝不带该键（body 与旧版逐字一致）。
+   */
+  readonly speakerDisplayName?: string;
 }
 
 export interface OpenSessionResult {
@@ -61,6 +66,8 @@ export class PlatformClient {
 
   async openSession(input: OpenSessionInput): Promise<OpenSessionResult> {
     const body: Record<string, unknown> = { userId: input.userId };
+    // B37.5-G09：说话人显示名与 userId 同级下递；没有就完全不带这个键。
+    if (input.speakerDisplayName) body['speakerDisplayName'] = input.speakerDisplayName;
     if (input.sessionId) body['sessionId'] = input.sessionId;
     if (input.resume) body['resume'] = true;
     if (input.preset) body['metadata'] = { agentPreset: input.preset };

@@ -1,6 +1,6 @@
 import { createCryptoRng } from '@dsh-matrix/behavior';
 import { createServer } from 'node:http';
-import { GatewayApp } from './app.js';
+import { GatewayApp, createMatrixSenderProfile } from './app.js';
 import type { InboundEnvelope } from './bus.js';
 import { describeConfig, loadConfig, type GatewayConfig } from './config.js';
 import { createDmMatrixLookup, createDmRoomPrimitives } from './dm-room.js';
@@ -103,7 +103,7 @@ export {
   type ReconcileHandler,
   type ReconcilePage,
 } from './reconcile.js';
-export { GatewayApp } from './app.js';
+export { GatewayApp, createMatrixSenderProfile, type SenderProfileDirectory } from './app.js';
 export {
   FILE_THRESHOLD_BYTES,
   FileDeliverer,
@@ -225,6 +225,12 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     asToken: config.matrix.asToken,
     log,
   });
+  // B37.5-G09：显示名查询（进程内缓存）。不在这里接线，信封就永远没有 senderDisplayName。
+  const senderProfiles = createMatrixSenderProfile({
+    baseUrl: config.matrix.homeserverUrl,
+    asToken: config.matrix.asToken,
+    log,
+  });
 
   // 内部端口与通知服务只在显式配置 GW_INTERNAL_TOKEN 时创建；不启用时链路保持旧行为。
   let dm: DmService | undefined;
@@ -284,6 +290,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     publisher,
     platform,
     roomDirectory,
+    senderProfiles,
     rng: createCryptoRng(),
     log,
     metrics,
