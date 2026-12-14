@@ -18,11 +18,16 @@
  *
  * 媒体：上传/下载复用 `files.ts` 已导出的 `createMatrixMediaTransport`（不改该文件）；
  * 本桶上限 1 MiB（MCP 返回值是给模型看上下文的，窄于网关 10MB 文件阈值）。
+ *
+ * B40-G08：入参多一个**可选** `fromMxid`（本次出站的发起人，模型传）。网关只放行
+ * 「该 agent 在 `dm_room_map` 里有 DM 记录」的人（见 `outreach-batch.ts`），并在发出后
+ * 逐条落 `kind='outreach'` 的 batch 行，供目标回话时挂 `replyContext`。
  */
 import { randomUUID } from 'node:crypto';
-import type { DmService } from './dm-service.js';
+import { DM_MXID_RE, type DmService } from './dm-service.js';
 import { FileTooLargeError, formatBytes, type MediaTransport } from './files.js';
 import type { MatrixSender } from './matrix.js';
+import { newOutreachBatchId, type OutreachBatchService } from './outreach-batch.js';
 
 /** `type:'text'` 的字数上限（只约束 text；form/chart/code/html/file 不设此限）。 */
 export const IM_TEXT_MAX_CHARS = 20;
@@ -47,6 +52,13 @@ export interface ImSendRequest {
   readonly to: readonly string[];
   readonly type: ImMessageType;
   readonly content: Record<string, unknown>;
+  /**
+   * B40-G08：本次出站的发起人（模型从会话【对话者】段知道当前是谁，由它传）。
+   *
+   * 网关**必须**校验：只有该 agent 在 `dm_room_map` 里有 DM 记录的人才放行，
+   * 否则拒 `FROM_NOT_ALLOWED` 且不发送。缺省＝不记发起人（回话时不带 replyContext）。
+   */
+  readonly fromMxid?: string;
 }
 
 export interface ImSendItem {
@@ -63,6 +75,11 @@ export interface ImSendResult {
   readonly agentId: string;
   readonly type: ImMessageType;
   readonly items: readonly ImSendItem[];
+  /**
+   * B40-G08：本次出站落的 batch（`notify_task` 里 `kind='outreach'` 的一组行）。
+   * 只在装配了 outreach 记录器时出现；`items` 语义不变。
+   */
+  readonly batchId?: string;
 }
 
 export interface MediaUploadInput {
@@ -121,6 +138,12 @@ export interface ImSendServiceDeps {
   /** 非 text 类正文的 body 上限（沿用 IM_DM_MAX_CHARS）。 */
   readonly maxChars: number;
   readonly newTxnId?: () => string;
+  /**
+   * B40-G08：发起人校验 + outreach batch 落库。未接线时 `fromMxid` 一律拒绝
+   * （无法校验就不放行），且不落 batch、返回值不含 `batchId`。
+   */
+  readonly outreach?: Pick<OutreachBatchService, 'assertFrom' | 'record'>;
+  readonly newBatchId?: () => string;
   readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -402,7 +425,7 @@ export function createImSendService(deps: ImSendServiceDeps): ImSendService {
   }
 
   return {
-    async send({ agentId, to, type, content }) {
+    async send({ agentId, to, type, content, fromMxid }) {
       if (!isImMessageType(type)) invalid(`type must be one of ${IM_MESSAGE_TYPES.join('/')}`);
       if (!Array.isArray(to) || to.length === 0 || to.length > IM_MAX_TARGETS) {
         invalid(`to must be an array of 1-${IM_MAX_TARGETS} items`);
@@ -421,6 +444,25 @@ export function createImSendService(deps: ImSendServiceDeps): ImSendService {
       }
 
       const senderMxid = resolveSenderMxid(agentId);
+
+      // B40-G08：发起人校验也在发送之前——batch 记错发起人比不记更糟。
+      const from = fromMxid === undefined ? undefined : nonEmpty(fromMxid, 'fromMxid');
+      if (from !== undefined) {
+        if (!DM_MXID_RE.test(from)) {
+          throw new ImSendError('INVALID_INPUT', 400, 'fromMxid must look like @user:server');
+        }
+        if (!deps.outreach) {
+          // 没有校验能力时 fail-closed：不接受一个无法核实的发起人。
+          throw new ImSendError('FROM_NOT_ALLOWED', 403, 'FROM_NOT_ALLOWED', { fromMxid: from });
+        }
+        if (!(await deps.outreach.assertFrom({ agentId, fromMxid: from }))) {
+          throw new ImSendError('FROM_NOT_ALLOWED', 403, 'FROM_NOT_ALLOWED', { fromMxid: from });
+        }
+      }
+
+      const batchId = deps.outreach ? (deps.newBatchId?.() ?? newOutreachBatchId()) : undefined;
+      const requestText = typeof built.content['body'] === 'string' ? built.content['body'] : '';
+
       const items: ImSendItem[] = [];
       const failures: { code: string; status: number; message: string }[] = [];
       for (const targetMxid of uniqueTargets) {
@@ -442,6 +484,18 @@ export function createImSendService(deps: ImSendServiceDeps): ImSendService {
             eventId: sent.eventId,
             created: room.created,
           });
+          // 发出去才落 batch：落库失败不影响这条消息（record 内部吞错）。
+          if (batchId !== undefined) {
+            await deps.outreach?.record({
+              batchId,
+              agentId,
+              targetMxid,
+              roomId: room.roomId,
+              requestText,
+              eventId: sent.eventId,
+              ...(from === undefined ? {} : { fromMxid: from }),
+            });
+          }
         } catch (err) {
           const info = errorInfo(err);
           log('send.item-failed', { type, targetMxid, error: info.code });
@@ -473,7 +527,7 @@ export function createImSendService(deps: ImSendServiceDeps): ImSendService {
           items: items.map((item) => ({ targetMxid: item.targetMxid, code: item.code })),
         });
       }
-      return { agentId, type, items };
+      return { agentId, type, items, ...(batchId === undefined ? {} : { batchId }) };
     },
 
     async upload({ agentId, filename, mime, data }) {

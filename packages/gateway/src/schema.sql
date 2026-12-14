@@ -94,3 +94,14 @@ CREATE INDEX IF NOT EXISTS idx_notify_pending
   ON matrix_gw.notify_task (room_id, target_mxid, status, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_notify_reply_event
   ON matrix_gw.notify_task (reply_event_id) WHERE reply_event_id IS NOT NULL;
+
+-- B40-G08：im_send 出站也用这张表落 batch（共用 batch_id/target_mxid/status/expires_at）。
+-- kind 区分用途：旧行一律视为 notify；im_send 落 outreach，getStatus 只认 notify。
+ALTER TABLE matrix_gw.notify_task ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'notify';
+-- 发起人：outreach 才有（im_send 的 fromMxid，已校验是该 agent 的已知对话者）。
+ALTER TABLE matrix_gw.notify_task ADD COLUMN IF NOT EXISTS from_mxid text;
+
+-- 回执认领只扫「同房间 + 同回话人 + 未回执 + 未过期 + 有发起人」的 outreach 行
+CREATE INDEX IF NOT EXISTS idx_notify_outreach_pending
+  ON matrix_gw.notify_task (room_id, target_mxid, created_at DESC)
+  WHERE kind = 'outreach' AND status = 'sent';

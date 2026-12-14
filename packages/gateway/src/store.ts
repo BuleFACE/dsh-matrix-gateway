@@ -43,6 +43,14 @@ export interface DmRoomRow {
 /** notify_task 行；expired 只在查询时按 expires_at 计算，不落库。 */
 export type NotifyTaskStatus = 'sent' | 'replied' | 'failed' | 'expired';
 
+/**
+ * notify_task 行的用途（B40-G08）。
+ *
+ * - `notify`：`im_notify_batch` 的待确认通知，`getStatus` 只认这一类；
+ * - `outreach`：`im_send` 的一次出站，用来给目标的回话挂 `replyContext`。
+ */
+export type NotifyTaskKind = 'notify' | 'outreach';
+
 export interface NotifyTaskRow {
   readonly id: number;
   readonly batchId: string;
@@ -52,6 +60,10 @@ export interface NotifyTaskRow {
   readonly eventId?: string;
   readonly requestText: string;
   readonly status: NotifyTaskStatus;
+  /** 缺省视为 `notify`（B40-G08 之前的行都是通知）。 */
+  readonly kind?: NotifyTaskKind;
+  /** 出站发起人：仅 `outreach` 行有（B40-G08）。 */
+  readonly fromMxid?: string;
   readonly failCode?: string;
   readonly replyText?: string;
   readonly replyEventId?: string;
@@ -67,6 +79,10 @@ export interface CreateNotifyTaskInput {
   readonly roomId: string;
   readonly requestText: string;
   readonly ttlHours: number;
+  /** 缺省 `notify`（既有调用方不传即旧语义）。 */
+  readonly kind?: NotifyTaskKind;
+  /** 仅 `outreach` 带；可空。 */
+  readonly fromMxid?: string;
 }
 
 export interface Store {
@@ -95,8 +111,21 @@ export interface Store {
   markNotifyTaskFailed(input: { id: number; failCode: string }): Promise<void>;
   /** 按 batch 取全部行；status=sent 且已过期时返回 expired（不落库）。 */
   listNotifyTasksByBatch(batchId: string): Promise<readonly NotifyTaskRow[]>;
-  /** 命中房间+人的最新 sent 行并置 replied；同一 reply_event_id 只成功一次。 */
+  /**
+   * 命中房间+人的最新 **notify** sent 行并置 replied；同一 reply_event_id 只成功一次。
+   * `kind='outreach'` 的行不参与（它们由 `claimOutreachReply` 认领，B40-G08）。
+   */
   markNotifyReplied(input: {
+    roomId: string;
+    targetMxid: string;
+    replyText: string;
+    replyEventId: string;
+  }): Promise<NotifyTaskRow | null>;
+  /**
+   * B40-G08：命中房间+人的最新 **outreach** sent 行（未过期、带 from_mxid）并置 replied。
+   * 未命中返回 null（信封因此不带 `replyContext`）。
+   */
+  claimOutreachReply(input: {
     roomId: string;
     targetMxid: string;
     replyText: string;
@@ -177,6 +206,8 @@ export function createMemoryStore(): Store {
         roomId: input.roomId,
         requestText: input.requestText,
         status: 'sent',
+        kind: input.kind ?? 'notify',
+        ...(input.fromMxid === undefined ? {} : { fromMxid: input.fromMxid }),
         createdAt: now.toISOString(),
         expiresAt: new Date(now.getTime() + input.ttlHours * 3_600_000).toISOString(),
       };
@@ -210,7 +241,39 @@ export function createMemoryStore(): Store {
     async markNotifyReplied({ roomId, targetMxid, replyText, replyEventId }) {
       if (notifyTasks.some((row) => row.replyEventId === replyEventId)) return null;
       const candidates = notifyTasks
-        .filter((row) => row.roomId === roomId && row.targetMxid === targetMxid && row.status === 'sent')
+        .filter(
+          (row) =>
+            row.roomId === roomId &&
+            row.targetMxid === targetMxid &&
+            row.status === 'sent' &&
+            (row.kind ?? 'notify') === 'notify',
+        )
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id - a.id);
+      const latest = candidates[0];
+      if (!latest) return null;
+      const updated: NotifyTaskRow = {
+        ...latest,
+        status: 'replied',
+        replyText,
+        replyEventId,
+        repliedAt: new Date().toISOString(),
+      };
+      const index = notifyTasks.findIndex((row) => row.id === latest.id);
+      notifyTasks[index] = updated;
+      return copyNotify(updated);
+    },
+    async claimOutreachReply({ roomId, targetMxid, replyText, replyEventId }) {
+      if (notifyTasks.some((row) => row.replyEventId === replyEventId)) return null;
+      const candidates = notifyTasks
+        .filter(
+          (row) =>
+            row.roomId === roomId &&
+            row.targetMxid === targetMxid &&
+            row.status === 'sent' &&
+            row.kind === 'outreach' &&
+            row.fromMxid !== undefined &&
+            Date.parse(row.expiresAt) > Date.now(),
+        )
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id - a.id);
       const latest = candidates[0];
       if (!latest) return null;
@@ -256,6 +319,8 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
     ...(row.event_id !== null && row.event_id !== undefined ? { eventId: String(row.event_id) } : {}),
     requestText: String(row.request_text),
     status: row.status as NotifyTaskStatus,
+    ...(row.kind !== null && row.kind !== undefined ? { kind: String(row.kind) as NotifyTaskKind } : {}),
+    ...(row.from_mxid !== null && row.from_mxid !== undefined ? { fromMxid: String(row.from_mxid) } : {}),
     ...(row.fail_code !== null && row.fail_code !== undefined ? { failCode: String(row.fail_code) } : {}),
     ...(row.reply_text !== null && row.reply_text !== undefined ? { replyText: String(row.reply_text) } : {}),
     ...(row.reply_event_id !== null && row.reply_event_id !== undefined
@@ -378,11 +443,20 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
     async createNotifyTask(input) {
       const res = await pool.query(
         `INSERT INTO ${schema}.notify_task
-           (batch_id, agent_id, target_mxid, room_id, request_text, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6::int))
+           (batch_id, agent_id, target_mxid, room_id, request_text, expires_at, kind, from_mxid)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6::int), $7, $8)
          RETURNING id, batch_id, agent_id, target_mxid, room_id, event_id, request_text, status,
-                   fail_code, reply_text, reply_event_id, replied_at, created_at, expires_at`,
-        [input.batchId, input.agentId, input.targetMxid, input.roomId, input.requestText, input.ttlHours],
+                   kind, from_mxid, fail_code, reply_text, reply_event_id, replied_at, created_at, expires_at`,
+        [
+          input.batchId,
+          input.agentId,
+          input.targetMxid,
+          input.roomId,
+          input.requestText,
+          input.ttlHours,
+          input.kind ?? 'notify',
+          input.fromMxid ?? null,
+        ],
       );
       return notifyFromRow(res.rows[0]);
     },
@@ -402,7 +476,7 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
       const res = await pool.query(
         `SELECT id, batch_id, agent_id, target_mxid, room_id, event_id, request_text,
                 CASE WHEN status = 'sent' AND expires_at < now() THEN 'expired' ELSE status END AS status,
-                fail_code, reply_text, reply_event_id, replied_at, created_at, expires_at
+                kind, from_mxid, fail_code, reply_text, reply_event_id, replied_at, created_at, expires_at
            FROM ${schema}.notify_task
           WHERE batch_id = $1
           ORDER BY id ASC`,
@@ -417,6 +491,7 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
           `WITH candidate AS (
              SELECT id FROM ${schema}.notify_task
               WHERE room_id = $1 AND target_mxid = $2 AND status = 'sent'
+                AND kind = 'notify'
               ORDER BY created_at DESC, id DESC
               LIMIT 1
            )
@@ -428,14 +503,46 @@ export async function createPgStore(url: string, schema = 'matrix_gw'): Promise<
                 SELECT 1 FROM ${schema}.notify_task x WHERE x.reply_event_id = $4
               )
            RETURNING n.id, n.batch_id, n.agent_id, n.target_mxid, n.room_id, n.event_id,
-                     n.request_text, n.status, n.fail_code, n.reply_text, n.reply_event_id,
-                     n.replied_at, n.created_at, n.expires_at`,
+                     n.request_text, n.status, n.kind, n.from_mxid, n.fail_code, n.reply_text,
+                     n.reply_event_id, n.replied_at, n.created_at, n.expires_at`,
           [roomId, targetMxid, replyText, replyEventId],
         );
         const row = res.rows[0];
         return row ? notifyFromRow(row) : null;
       } catch (err) {
         // 并发下同一 reply_event_id 可能撞唯一索引；视为未命中，不阻断入站。
+        if ((err as { code?: string }).code === '23505') return null;
+        throw err;
+      }
+    },
+
+    async claimOutreachReply({ roomId, targetMxid, replyText, replyEventId }) {
+      try {
+        const res = await pool.query(
+          `WITH candidate AS (
+             SELECT id FROM ${schema}.notify_task
+              WHERE room_id = $1 AND target_mxid = $2 AND status = 'sent'
+                AND kind = 'outreach'
+                AND from_mxid IS NOT NULL
+                AND expires_at > now()
+              ORDER BY created_at DESC, id DESC
+              LIMIT 1
+           )
+           UPDATE ${schema}.notify_task n
+              SET status = 'replied', reply_text = $3, reply_event_id = $4, replied_at = now()
+             FROM candidate c
+            WHERE n.id = c.id
+              AND NOT EXISTS (
+                SELECT 1 FROM ${schema}.notify_task x WHERE x.reply_event_id = $4
+              )
+           RETURNING n.id, n.batch_id, n.agent_id, n.target_mxid, n.room_id, n.event_id,
+                     n.request_text, n.status, n.kind, n.from_mxid, n.fail_code, n.reply_text,
+                     n.reply_event_id, n.replied_at, n.created_at, n.expires_at`,
+          [roomId, targetMxid, replyText, replyEventId],
+        );
+        const row = res.rows[0];
+        return row ? notifyFromRow(row) : null;
+      } catch (err) {
         if ((err as { code?: string }).code === '23505') return null;
         throw err;
       }

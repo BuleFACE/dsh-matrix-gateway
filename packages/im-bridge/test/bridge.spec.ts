@@ -127,6 +127,28 @@ describe('ImBridge', () => {
     expect(openSession.mock.calls[0]?.[0]?.preset).toBe('');
   });
 
+  it('B40-G08：信封上的 replyContext 原样下递到 turn（没有则不传第 4 参数）', async () => {
+    const store = createMemoryStore();
+    const turn = vi.fn(async () => {});
+    const bridge = new ImBridge({ platform: platformStub({ turn } as Partial<PlatformClient>), store });
+    const replyContext = { batchId: 'otr-1', fromMxid: '@alice:hs', sentAt: '2026-12-14T00:00:00.000Z' };
+
+    expect(await bridge.handle(envelope({ replyContext }))).toBe('ok');
+    expect(turn).toHaveBeenCalledOnce();
+    expect(turn.mock.calls[0]).toEqual([
+      'im-dm-0123456789abcdef0123456789abcdef',
+      '帮我看下',
+      expect.any(Function),
+      { replyContext },
+    ]);
+
+    // 无 replyContext：第 4 参数是 undefined，body 与旧版一致
+    const plain = vi.fn(async (_sid: string, _text: string, _onEvent?: unknown, _options?: unknown) => {});
+    const bridge2 = new ImBridge({ platform: platformStub({ turn: plain } as Partial<PlatformClient>), store: createMemoryStore() });
+    expect(await bridge2.handle(envelope())).toBe('ok');
+    expect(plain.mock.calls[0]?.[3]).toBeUndefined();
+  });
+
   it('过期信封不执行', async () => {
     const store = createMemoryStore();
     const turn = vi.fn();

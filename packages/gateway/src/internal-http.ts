@@ -53,6 +53,8 @@ export interface InternalHandlers {
     to: readonly string[];
     type: ImMessageType;
     content: Record<string, unknown>;
+    /** B40-G08：可选发起人；缺省＝旧调用方，行为不变。 */
+    fromMxid?: string;
   }): Promise<ImSendResult>;
   /** B40-G06：媒体上传（入参是内容本身，不是本地路径）。 */
   mediaUpload?(input: {
@@ -334,6 +336,8 @@ export function createInternalServer(options: InternalServerOptions): {
         const to = body.to;
         const type = body.type;
         const content = body.content;
+        // B40-G08：可选发起人；给了就必须是非空字符串（是否可信由 im-send 侧查库判定）。
+        const fromMxid = body.fromMxid;
         if (
           !isNonEmptyString(agentId) ||
           !Array.isArray(to) ||
@@ -341,7 +345,8 @@ export function createInternalServer(options: InternalServerOptions): {
           to.length > MAX_SEND_TARGETS ||
           !to.every((item) => isNonEmptyString(item)) ||
           !isImMessageType(type) ||
-          !isPlainObject(content)
+          !isPlainObject(content) ||
+          (fromMxid !== undefined && !isNonEmptyString(fromMxid))
         ) {
           status = 400;
           sendError(res, 400, 'INVALID_INPUT');
@@ -354,6 +359,7 @@ export function createInternalServer(options: InternalServerOptions): {
           to: to as string[],
           type,
           content,
+          ...(fromMxid === undefined ? {} : { fromMxid }),
         });
         meta.agentId = agentId;
         meta.targets = result.items.length;

@@ -19,6 +19,7 @@ import { MatrixSender } from './matrix.js';
 import { Metrics } from './metrics.js';
 import { createNatsPublisher } from './nats.js';
 import { createNotifyService, type NotifyService } from './notify-service.js';
+import { createOutreachBatchService, type OutreachBatchService } from './outreach-batch.js';
 import { PlatformClient } from './platform.js';
 import { createMatrixRoomDirectory } from './room.js';
 import { createPgStore } from './store.js';
@@ -27,13 +28,13 @@ export type { GatewayConfig, AgentSpec } from './config.js';
 export { loadConfig, describeConfig, loadConfig as default } from './config.js';
 export type { TriggerInput, TriggerDecision } from './trigger.js';
 export { evaluateTrigger, buildSessionKey } from './trigger.js';
-export type { InboundEnvelope, Publisher } from './bus.js';
+export type { InboundEnvelope, InboundReplyContext, Publisher } from './bus.js';
 export { inboundSubject, buildInboundEnvelope, publishHeaders } from './bus.js';
 export type { AgUiEvent, AgUiEventType, C7ClientOptions } from './outbound.js';
 export { C7Stream, normalizeEvent, RunAggregator } from './outbound.js';
 export type { MatrixEvent, MatrixTransaction } from './http.js';
 export { createAppServiceServer } from './http.js';
-export type { SessionRow, Store, NotifyTaskRow, NotifyTaskStatus, CreateNotifyTaskInput } from './store.js';
+export type { SessionRow, Store, NotifyTaskRow, NotifyTaskKind, NotifyTaskStatus, CreateNotifyTaskInput } from './store.js';
 export { createMemoryStore, createPgStore, sessionMapKey } from './store.js';
 export { PlatformClient, SessionBusyError } from './platform.js';
 export { createMatrixRoomDirectory, type RoomDirectory, type RoomFacts } from './room.js';
@@ -69,6 +70,14 @@ export {
   type NotifyStatusResult,
 } from './notify-service.js';
 export { createDmRoomPrimitives, createDmMatrixLookup, type DmRoomPrimitives, type DmMatrixLookupOptions } from './dm-room.js';
+export {
+  createOutreachBatchService,
+  newOutreachBatchId,
+  type OutreachBatchService,
+  type OutreachBatchDeps,
+  type OutreachRecordInput,
+} from './outreach-batch.js';
+export type { TurnOptions } from './platform.js';
 export { AS_LOCALPART, assertAsLocalpart, resolveSenderMxid } from './mxid.js';
 export {
   OutboundPipeline,
@@ -221,6 +230,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
   let dm: DmService | undefined;
   let notifyService: NotifyService | undefined;
   let imSend: ImSendService | undefined;
+  let outreach: OutreachBatchService | undefined;
   if (config.internal.token !== undefined) {
     dm = createDmAssembly({
       store,
@@ -242,6 +252,8 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
       maxChars: config.internal.dmMaxChars,
       log,
     });
+    // B40-G08：im_send 的出站 batch 与回执认领（与 notify 共用 notify_task，kind 区分）。
+    outreach = createOutreachBatchService({ store, log });
     // B40-G06：富消息发送 + 媒体收发。房间仍由 dm.ensureDm 解析（入参无 roomId）；
     // 媒体复用 files.ts 已导出的 transport（10MB 阈值与附件解析不改）。
     imSend = createImSendService({
@@ -261,6 +273,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
       agents: config.agents,
       serverName: config.matrix.serverName,
       maxChars: config.internal.dmMaxChars,
+      outreach,
       log,
     });
   }
@@ -275,6 +288,7 @@ export async function bootstrap(env: NodeJS.ProcessEnv = process.env): Promise<B
     log,
     metrics,
     ...(notifyService ? { notify: notifyService } : {}),
+    ...(outreach ? { outreach } : {}),
   });
 
   // /metrics 单独一个端口，不污染 AS 事务入口
