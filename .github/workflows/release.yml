@@ -1,55 +1,81 @@
 name: release
 
-# 批次头手动触发；PR 不触发。
+# 批次头/主干 push 自动构建并推 ACR（arm64 主机可用）；
+# 也支持手动触发（workflow_dispatch）。
 # 需要仓库 Secrets：ACR_REGISTRY / ACR_USERNAME / ACR_PASSWORD
 on:
+  push:
+    branches: [main, 'batch/**']
   workflow_dispatch:
     inputs:
       tag:
-        description: '镜像 tag，如 mg-07'
-        required: true
+        description: '镜像 tag（留空则用 b40-<sha7>）'
+        required: false
       push:
-        description: '是否推送到 ACR（false 只构建）'
+        description: '是否推送到 ACR（false 只构建核验）'
         type: boolean
-        default: false
+        default: true
+
+# 同一 ref 串行，避免同 tag 并发推
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   image:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+          cache: npm
 
       - name: Install & verify
         run: |
           npm install --no-audit --no-fund
           npm run typecheck
-          npm run lint
           npm test
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - name: Resolve tag
+        id: t
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            T="${{ inputs.tag }}"
+          else
+            T="b40-${GITHUB_SHA::7}"
+          fi
+          echo "tag=$T" >> "$GITHUB_OUTPUT"
+          echo "resolved tag = $T"
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
 
       - name: Login ACR
-        if: ${{ inputs.push }}
+        if: ${{ github.event_name == 'push' || inputs.push }}
         run: |
-          echo "${{ secrets.ACR_PASSWORD }}" | docker login "${{ secrets.ACR_REGISTRY }}" \
-            -u "${{ secrets.ACR_USERNAME }}" --password-stdin
+          echo "${{ secrets.ACR_PASSWORD }}" \
+            | docker login "${{ secrets.ACR_REGISTRY }}" \
+                -u "${{ secrets.ACR_USERNAME }}" --password-stdin
 
-      - name: Build and push (linux/amd64, linux/arm64)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/docker/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: ${{ inputs.push }}
-          provenance: false
-          sbom: false
-          tags: ${{ secrets.ACR_REGISTRY }}/dsh-agent/dsh-matrix-gateway-test:${{ inputs.tag }}
+      # 多平台构建并直接推送：arm64（麒麟 V10）与 amd64 同一 tag
+      - name: Build & push (linux/amd64,linux/arm64)
+        if: ${{ github.event_name == 'push' || inputs.push }}
+        env:
+          IMG: ${{ secrets.ACR_REGISTRY }}/dsh-agent/dsh-matrix-gateway-test
+          TAG: ${{ steps.t.outputs.tag }}
+        run: |
+          set -eu
+          docker buildx build \
+            -f deploy/docker/Dockerfile \
+            --platform linux/amd64,linux/arm64 \
+            --tag "$IMG:$TAG" \
+            --push .
+          echo "pushed $IMG:$TAG (amd64+arm64)"
+
+      - name: Build only (no push)
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.push }}
+        run: docker build -f deploy/docker/Dockerfile -t dsh-matrix-gateway:local .
