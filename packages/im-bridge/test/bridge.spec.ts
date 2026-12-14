@@ -508,3 +508,80 @@ describe('ImBridge c7 出站模式', () => {
     expect(c7.catchUp).toHaveBeenCalledOnce();
   });
 });
+
+describe('B37.5-G09：显示名下递平台', () => {
+  it('信封带 matrix.senderDisplayName 时，openSession 入参带 speakerDisplayName', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string; speakerDisplayName?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    const env = envelope({
+      matrix: {
+        eventId: '$e1',
+        roomId: '!dm:hs',
+        threadRoot: '$e1',
+        senderMxid: '@alice:hs',
+        senderDisplayName: '张烁元',
+      },
+    });
+    expect(await bridge.handle(env)).toBe('ok');
+    expect(openSession).toHaveBeenCalledOnce();
+    const opts = openSession.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(opts['speakerDisplayName']).toBe('张烁元');
+    // 与 userId 同级，不进 metadata
+    expect(opts['userId']).toBe('@alice:hs');
+    expect(opts['metadata']).toBeUndefined();
+  });
+
+  it('信封没有显示名时，openSession 入参不带该键', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string; speakerDisplayName?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    const opts = openSession.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect('speakerDisplayName' in opts).toBe(false);
+  });
+
+  it('真实 PlatformClient：发给平台的 body 里 speakerDisplayName 与 userId 同级', async () => {
+    let body: Record<string, unknown> = {};
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      // 只抓 openSession（POST /internal/sessions）；turn 的 body 是另一回事
+      if (String(url).endsWith('/internal/sessions')) {
+        body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(JSON.stringify({ sessionId: 'im-dm-0123456789abcdef0123456789abcdef', cwd: '/w' }), {
+          status: 200,
+        });
+      }
+      return new Response('{"type":"text-delta","delta":"好"}\n', { status: 200 });
+    }) as unknown as typeof fetch;
+    const bridge = new ImBridge({
+      platform: new PlatformClient({ baseUrl: 'http://platform:3100', internalToken: 'tok', fetch: f }),
+      store: createMemoryStore(),
+    });
+
+    const env = envelope({
+      matrix: {
+        eventId: '$e1',
+        roomId: '!dm:hs',
+        threadRoot: '$e1',
+        senderMxid: '@alice:hs',
+        senderDisplayName: '张烁元',
+      },
+    });
+    expect(await bridge.handle(env)).toBe('ok');
+    expect(body['speakerDisplayName']).toBe('张烁元');
+    expect(body['userId']).toBe('@alice:hs');
+    expect(body['metadata']).toBeUndefined();
+  });
+});

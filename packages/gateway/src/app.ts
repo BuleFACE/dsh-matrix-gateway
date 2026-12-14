@@ -42,6 +42,106 @@ export interface GatewayAppDeps {
    * （行为与 G08 之前逐字一致）。
    */
   readonly outreach?: Pick<OutreachBatchService, 'claimReply'>;
+  /**
+   * B37.5-G09：发送者显示名查询（生产用 `createMatrixSenderProfile`，带进程内缓存）。
+   * 未接线 / 取不到 ⇒ 信封不带 `matrix.senderDisplayName`（行为与 G09 之前逐字一致）。
+   */
+  readonly senderProfiles?: SenderProfileDirectory;
+}
+
+/** 按 mxid 查显示名；查不到返回 undefined（**不**用 mxid/localpart 兜底）。 */
+export interface SenderProfileDirectory {
+  displayName(mxid: string): Promise<string | undefined>;
+}
+
+export interface MatrixSenderProfileOptions {
+  readonly baseUrl: string;
+  readonly asToken: string;
+  readonly fetch?: typeof fetch;
+  readonly timeoutMs?: number;
+  /** 正缓存时长：名字不常改，10 分钟足够，避免每条消息打一次 profile。 */
+  readonly ttlMs?: number;
+  /** 负缓存时长：比正缓存短，profile 后补能自愈。 */
+  readonly failureTtlMs?: number;
+  readonly maxEntries?: number;
+  readonly now?: () => number;
+  readonly log?: (msg: string, meta?: Record<string, unknown>) => void;
+}
+
+/**
+ * B37.5-G09：生产者——查 Synapse `GET /_matrix/client/v3/profile/{mxid}` 的 `displayname`。
+ *
+ * - profile 是公开接口，**不带** `user_id`（`room.ts` 的 joined_members 需要用户上下文，
+ *   这里不需要；AS 也不能冒充 `@dsh-*` 命名空间以外的真人）；
+ * - 进程内按 mxid 缓存（正/负都缓存），否则每条入站消息都要打一次 HS；
+ * - 任何异常都降级成「取不到」，绝不阻断入站链路。
+ */
+export function createMatrixSenderProfile(options: MatrixSenderProfileOptions): SenderProfileDirectory {
+  const base = options.baseUrl.replace(/\/$/, '');
+  const doFetch = options.fetch ?? fetch;
+  const now = options.now ?? Date.now;
+  const timeoutMs = options.timeoutMs ?? 3_000;
+  const ttlMs = options.ttlMs ?? 600_000;
+  const failureTtlMs = options.failureTtlMs ?? 60_000;
+  const maxEntries = options.maxEntries ?? 1_000;
+  const cache = new Map<string, { name: string | undefined; expiresAt: number }>();
+
+  const remember = (mxid: string, name: string | undefined, ttl: number): void => {
+    if (cache.size >= maxEntries) {
+      const t = now();
+      for (const [k, v] of cache) if (v.expiresAt <= t) cache.delete(k);
+      if (cache.size >= maxEntries) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+    }
+    cache.set(mxid, { name, expiresAt: now() + ttl });
+  };
+
+  return {
+    async displayName(mxid) {
+      if (!mxid) return undefined;
+      const hit = cache.get(mxid);
+      if (hit && hit.expiresAt > now()) return hit.name;
+
+      try {
+        const res = await doFetch(`${base}/_matrix/client/v3/profile/${encodeURIComponent(mxid)}`, {
+          headers: { Authorization: `Bearer ${options.asToken}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!res.ok) {
+          // 404（M_NOT_FOUND：这个人没设 displayname）与其他错误一样按「取不到」处理。
+          options.log?.('profile 查询未取到显示名', { mxid, status: res.status });
+          remember(mxid, undefined, failureTtlMs);
+          return undefined;
+        }
+        const body = (await res.json()) as { displayname?: unknown };
+        const raw = typeof body.displayname === 'string' ? body.displayname.trim() : '';
+        // 空串等同没有：不写空串进信封。
+        if (!raw) {
+          remember(mxid, undefined, failureTtlMs);
+          return undefined;
+        }
+        remember(mxid, raw, ttlMs);
+        return raw;
+      } catch (err) {
+        options.log?.('profile 查询失败', { mxid, error: err instanceof Error ? err.message : String(err) });
+        remember(mxid, undefined, failureTtlMs);
+        return undefined;
+      }
+    },
+  };
+}
+
+/**
+ * 事件自带的显示名快取：Synapse 的 AS 事务里 `m.room.message` 的 `unsigned`
+ * 通常**没有** display_name，所以这只是「若上游给了就用」的机会性来源，不是主路径。
+ */
+function displayNameHint(event: MatrixEvent): string | undefined {
+  const unsigned = event.unsigned;
+  if (!unsigned || typeof unsigned !== 'object') return undefined;
+  const raw = unsigned['display_name'] ?? unsigned['displayname'];
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
 }
 
 /** 线程/私聊里发这些词即视为取消当前 run。 */
@@ -50,6 +150,9 @@ const CANCEL_WORDS = new Set(['取消', '停止', '/cancel', '/stop', 'cancel', 
 /** 待挂回执上下文的条数上限（只为兜底内存；正常一条消息对应一条）。 */
 const REPLY_CONTEXT_MAX_ENTRIES = 1024;
 
+/** B37.5-G09：待挂显示名的条数上限，同上，只为兜底内存。 */
+const DISPLAY_NAME_MAX_ENTRIES = 1024;
+
 export class GatewayApp {
   private readonly deps: GatewayAppDeps;
   private readonly clock: Clock;
@@ -57,6 +160,8 @@ export class GatewayApp {
   private readonly lastAgent = new Map<string, string>();
   /** B40-G08：event_id → 该事件的回执上下文（turn flush 时取走）。 */
   private readonly replyContexts = new Map<string, InboundReplyContext>();
+  /** B37.5-G09：event_id → 事件自带的显示名（flush 时取走；查 profile 的兜底在 onTurn）。 */
+  private readonly displayNameHints = new Map<string, string>();
 
   constructor(deps: GatewayAppDeps) {
     this.deps = deps;
@@ -285,6 +390,52 @@ export class GatewayApp {
     return found;
   }
 
+  /**
+   * B37.5-G09：记下事件自带的显示名（若上游给了），供 flush 后的信封取用。
+   * 合并窗口内多条取最新一条——与 replyContext 同一套「按 event_id 暂存」的写法。
+   */
+  private rememberDisplayNameHint(eventId: string, name: string): void {
+    this.displayNameHints.set(eventId, name);
+    while (this.displayNameHints.size > DISPLAY_NAME_MAX_ENTRIES) {
+      const oldest = this.displayNameHints.keys().next().value;
+      if (oldest === undefined) break;
+      this.displayNameHints.delete(oldest);
+    }
+  }
+
+  /** 取回并清掉这次 turn 覆盖到的显示名提示；多条命中取最后一条。 */
+  private takeDisplayNameHint(messageIds: readonly string[]): string | undefined {
+    let found: string | undefined;
+    for (const id of messageIds) {
+      const name = this.displayNameHints.get(id);
+      if (name !== undefined) found = name;
+      this.displayNameHints.delete(id);
+    }
+    return found;
+  }
+
+  /**
+   * B37.5-G09：显示名解析顺序——事件自带字段 → profile（带缓存）→ 省略该键。
+   * 任何失败都降级成 undefined，绝不阻断 turn 发布。
+   */
+  private async resolveSenderDisplayName(
+    messageIds: readonly string[],
+    senderMxid: string,
+  ): Promise<string | undefined> {
+    const hinted = this.takeDisplayNameHint(messageIds);
+    if (hinted !== undefined) return hinted;
+    if (!this.deps.senderProfiles) return undefined;
+    try {
+      return await this.deps.senderProfiles.displayName(senderMxid);
+    } catch (err) {
+      this.deps.log?.('显示名解析失败，信封不带 senderDisplayName', {
+        senderMxid,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    }
+  }
+
   async handleTransaction(_txnId: string, events: readonly MatrixEvent[]): Promise<void> {
     for (const event of events) {
       try {
@@ -331,6 +482,10 @@ export class GatewayApp {
     const content = event.content ?? {};
     // 落点必须在 routeAgent 之前：被通知人回「收到」不 @ 智能体也要能打标。
     await this.markNotifyReply(event, content);
+    // B37.5-G09：事件自带显示名（若上游给了）先存下来，省一次 profile 查询。
+    // 落点同样在 routeAgent 之前：合并窗口内哪条最后到，信封就用谁的显示名。
+    const hintedDisplayName = displayNameHint(event);
+    if (hintedDisplayName !== undefined) this.rememberDisplayNameHint(event.event_id, hintedDisplayName);
     const relates = content['m.relates_to'];
     const threadRoot =
       relates && typeof relates === 'object' && typeof (relates as Record<string, unknown>)['event_id'] === 'string'
@@ -463,6 +618,8 @@ export class GatewayApp {
 
     const mapKey = sessionMapKey(agentId, roomId, threadRoot, senderMxid);
     const replyContext = this.takeReplyContext(turn.messageIds);
+    // B37.5-G09：显示名取不到就不带这个键（不写空串、不写 mxid）。
+    const senderDisplayName = await this.resolveSenderDisplayName(turn.messageIds, senderMxid);
 
     let sessionId = (await this.deps.store.getSession(mapKey))?.sessionId;
     if (!sessionId) {
@@ -489,6 +646,7 @@ export class GatewayApp {
       roomId,
       threadRoot,
       senderMxid,
+      ...(senderDisplayName ? { senderDisplayName } : {}),
       // 纯文件消息没有正文，给引擎一句纯事实的附件说明
       text: composeTurnText(turn.text, turn.attachments),
       occurredAt: this.clock.now(),

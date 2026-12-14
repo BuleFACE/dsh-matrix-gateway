@@ -91,6 +91,8 @@ export class ImBridge {
     if (!text.trim()) return 'skipped';
     // B40-G08：信封上的回执上下文不能死在下一跳，原样下递到平台 turns body。
     const replyContext = envelope.replyContext;
+    // B37.5-G09：说话人显示名同理——不在这里带进 openSession，平台就只能显示 mxid。
+    const speakerDisplayName = envelope.matrix.senderDisplayName;
 
     const agentId = envelope.subjectRef.replace(/^agent:/, '');
     const { roomId, threadRoot } = envelope.matrix;
@@ -105,6 +107,7 @@ export class ImBridge {
         sessionId: envelope.sessionId,
         resume: true,
         preset: agentPreset,
+        ...(speakerDisplayName ? { speakerDisplayName } : {}),
       });
       sessionId = opened.sessionId;
       await this.deps.store.putSession({
@@ -155,6 +158,7 @@ export class ImBridge {
           userId: envelope.userId,
           resume: false,
           preset: agentPreset,
+          ...(speakerDisplayName ? { speakerDisplayName } : {}),
         });
         sessionId = reopened.sessionId;
         await this.deps.store.putSession({ mapKey, sessionId, agentId, roomId, threadRoot, userId: envelope.userId });
@@ -225,6 +229,10 @@ export class ImBridge {
         userId: envelope.userId,
         resume: false,
         preset: agentPreset,
+        // B37.5-G09：重开会话同样带上显示名（本方法内直接取信封，不依赖 handle 的局部变量）。
+        ...(envelope.matrix.senderDisplayName
+          ? { speakerDisplayName: envelope.matrix.senderDisplayName }
+          : {}),
       });
       sid = reopened.sessionId;
       await this.deps.store.putSession({
