@@ -35,6 +35,33 @@ describe('信封', () => {
     expect(env.schemaVersion).toBe('1.0');
   });
 
+  it('agentPreset 有值时带入信封', () => {
+    const env = buildInboundEnvelope({ ...input, agentPreset: 'ps_demo_pilot' });
+    expect(env.agentPreset).toBe('ps_demo_pilot');
+  });
+
+  it('agentPreset 为空串时不带该键', () => {
+    const env = buildInboundEnvelope({ ...input, agentPreset: '' });
+    expect('agentPreset' in env).toBe(false);
+  });
+
+  it('不传 agentPreset 时既有字段不变且不带该键', () => {
+    const env = buildInboundEnvelope(input);
+    expect('agentPreset' in env).toBe(false);
+    expect(env).toMatchObject({
+      schemaVersion: '1.0',
+      kind: 'im.inbound',
+      subjectRef: 'agent:dsh-pilot',
+      sessionId: 'im-dm-abc',
+      matrix: {
+        eventId: '$evt1',
+        roomId: '!room:x',
+        threadRoot: '$evt1',
+        senderMxid: '@u-123:192.168.66.10',
+      },
+    });
+  });
+
   it('deadline = occurredAt + ttl', () => {
     const env = buildInboundEnvelope(input);
     expect(env.occurredAt).toBe('2026-12-06T00:00:00.000Z');

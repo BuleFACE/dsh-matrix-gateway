@@ -7,6 +7,14 @@
  *
  * 鉴权：X-Internal-Token。
  */
+import type { InboundReplyContext } from './bus.js';
+
+/** turns 的可选附加字段：缺省＝body 与旧版逐字一致（只有 `{text}`）。 */
+export interface TurnOptions {
+  /** B40-G08：这条消息是对哪批 im_send 出站的回复。 */
+  readonly replyContext?: InboundReplyContext;
+}
+
 export interface PlatformClientOptions {
   readonly baseUrl: string;
   readonly internalToken: string;
@@ -20,6 +28,11 @@ export interface OpenSessionInput {
   readonly resume?: boolean;
   /** 允许空串：preset 未定时不传这个字段。 */
   readonly preset?: string;
+  /**
+   * B37.5-G09：说话人的显示名（信封 `matrix.senderDisplayName` 原样下递）。
+   * 与 `userId` 同级、**不进** `metadata`；缺省/空串＝不带该键（body 与旧版逐字一致）。
+   */
+  readonly speakerDisplayName?: string;
 }
 
 export interface OpenSessionResult {
@@ -53,6 +66,8 @@ export class PlatformClient {
 
   async openSession(input: OpenSessionInput): Promise<OpenSessionResult> {
     const body: Record<string, unknown> = { userId: input.userId };
+    // B37.5-G09：说话人显示名与 userId 同级下递；没有就完全不带这个键。
+    if (input.speakerDisplayName) body['speakerDisplayName'] = input.speakerDisplayName;
     if (input.sessionId) body['sessionId'] = input.sessionId;
     if (input.resume) body['resume'] = true;
     if (input.preset) body['metadata'] = { agentPreset: input.preset };
@@ -72,12 +87,21 @@ export class PlatformClient {
   /**
    * 发起一轮，逐行消费 NDJSON。流正常结束即视为完成。
    * 409 抛 SessionBusyError，交给上层 nak 重投。
+   *
+   * `options.replyContext` 有值时才进 body（B40-G08）；无值时 `{text}` 与旧版逐字一致。
    */
-  async turn(sessionId: string, text: string, onEvent?: (event: Record<string, unknown>) => void): Promise<void> {
+  async turn(
+    sessionId: string,
+    text: string,
+    onEvent?: (event: Record<string, unknown>) => void,
+    options?: TurnOptions,
+  ): Promise<void> {
+    const body: Record<string, unknown> = { text };
+    if (options?.replyContext) body['replyContext'] = options.replyContext;
     const res = await this.doFetch(`${this.baseUrl}/internal/sessions/${encodeURIComponent(sessionId)}/turns`, {
       method: 'POST',
       headers: this.headers(),
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
 

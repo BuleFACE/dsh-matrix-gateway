@@ -12,6 +12,8 @@ services:
       - dsh-net
     ports:
       - "9000:9000"
+      # 内部 DM 接口，仅绑本机回环；禁止对公网/办公网放行
+      - "127.0.0.1:9002:9002"
     healthcheck:
       test:
         - CMD
@@ -27,6 +29,8 @@ services:
       MATRIX_SERVER_NAME: ${MATRIX_SERVER_NAME:?missing}
       MATRIX_AS_TOKEN: ${MATRIX_AS_TOKEN:?missing}
       MATRIX_HS_TOKEN: ${MATRIX_HS_TOKEN:?missing}
+      # 多智能体配置：JSON 数组；留空则网关按单 agent 默认值启动
+      GW_AGENTS: ${GW_AGENTS:-}
       GATEWAY_PORT: "9000"
       DSH_EVENT_PREFIX: dsh.org
       DSH_ORG_ID: corp
@@ -39,6 +43,11 @@ services:
       # 出站模式：c7 切 C7 catch-up 投递；ndjson 为回滚路径（缺省即 ndjson）
       OUTBOUND_MODE: ${OUTBOUND_MODE:-ndjson}
       GW_PG_URL: ${GW_PG_URL:?missing}
+      # 内部 DM 接口：GW_INTERNAL_TOKEN 留空则内部端口不启用（fail-closed）
+      GW_INTERNAL_PORT: "9002"
+      GW_INTERNAL_TOKEN: ${GW_INTERNAL_TOKEN:-}
+      IM_DM_ALLOWLIST: ${IM_DM_ALLOWLIST:-}
+      IM_DM_MAX_CHARS: "4000"
 
   im-bridge:
     build:
@@ -76,6 +85,39 @@ services:
       GW_PG_URL: ${GW_PG_URL:?missing}
       GW_BRIDGE_ACK_WAIT_MS: "600000"
       GW_BRIDGE_MAX_DELIVER: "5"
+
+  im-mcp-http:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: dsh-matrix-gateway:dev
+    container_name: im-mcp-http
+    restart: unless-stopped
+    command: ["node", "packages/im-mcp/dist/http.js"]
+    # 红线 H5：只发布回环 9003；禁止发布 9002/9000
+    ports:
+      - "127.0.0.1:9003:9003"
+    # 红线 H5：不需要直连 Synapse，只挂 dsh-net，不挂 matrix-net
+    networks:
+      - dsh-net
+    depends_on:
+      - matrix-gateway
+    # 红线 H5：只回连网关内部端口，不持 MATRIX_AS_TOKEN / MATRIX_HS_TOKEN
+    environment:
+      GW_INTERNAL_URL: http://matrix-gateway:9002
+      GW_INTERNAL_TOKEN: ${GW_INTERNAL_TOKEN:-}
+      IM_MCP_MAX_CHARS: "4000"
+      IM_MCP_AGENTS: ${IM_MCP_AGENTS:-dsh-pilot,dsh-ops}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:9003/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 networks:
   matrix-net:

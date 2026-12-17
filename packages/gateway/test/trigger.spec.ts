@@ -94,6 +94,11 @@ describe('规则 7：群聊 @', () => {
     expect(evaluateTrigger({ ...base, content })).toEqual({ hit: true, reason: 'mention' });
   });
 
+  it('body 的 @localpart 有词边界，@dsh-pilot2 不算 @dsh-pilot', () => {
+    const content = { msgtype: 'm.text', body: '@dsh-pilot2 帮我看下' };
+    expect(evaluateTrigger({ ...base, content }).hit).toBe(false);
+  });
+
   it('没有 @ 不命中', () => {
     expect(evaluateTrigger(base)).toEqual({ hit: false, reason: 'no_mention' });
   });

@@ -12,6 +12,8 @@ export interface RoomFacts {
   readonly isDirect: boolean;
   /** 智能体虚拟用户是否在房里。 */
   readonly agentJoined: boolean;
+  /** joined_members 返回的完整成员列表；查询失败时缺省。 */
+  readonly members?: readonly string[];
 }
 
 export interface RoomDirectory {
@@ -75,7 +77,7 @@ export function createMatrixRoomDirectory(options: MatrixRoomDirectoryOptions): 
         const members = Object.keys(body.joined ?? {});
         const joined = members.includes(agentMxid);
         // 群里有且仅有智能体 + 一个真人，才算私聊
-        const facts: RoomFacts = { isDirect: joined && members.length === 2, agentJoined: joined };
+        const facts: RoomFacts = { isDirect: joined && members.length === 2, agentJoined: joined, members };
         remember(key, facts, ttlMs);
         return facts;
       } catch (err) {
