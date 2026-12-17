@@ -28,6 +28,14 @@ body:
       required: true
 
   - type: textarea
+    id: out_of_scope
+    attributes:
+      label: 不做什么（范围外）
+      description: 明确列出本 issue 不处理的事项，避免越界；没有写“无”
+    validations:
+      required: true
+
+  - type: textarea
     id: files
     attributes:
       label: 文件所有权
@@ -45,10 +53,27 @@ body:
       required: true
 
   - type: textarea
+    id: contract
+    attributes:
+      label: 接口或契约约定
+      description: 本 issue 涉及的接口、事件、字段、错误码及其出处（dsh-design 契约冻结登记表条目或基线条款号）；不涉及写“不涉及”
+    validations:
+      required: true
+
+  - type: textarea
     id: acceptance
     attributes:
       label: 验收
       description: 对应 docs/02 §8 的判据编号，或可执行的断言
+    validations:
+      required: true
+
+  - type: textarea
+    id: env
+    attributes:
+      label: 环境说明
+      description: 一键启动/测试命令、所需环境变量、依赖服务；照抄即可运行
+      placeholder: "npm install && npm test"
     validations:
       required: true
 
