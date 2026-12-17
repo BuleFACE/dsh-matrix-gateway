@@ -1,6 +1,6 @@
 # dsh-matrix-gateway
 
-DSH 智能体的 Matrix / Element IM 网关。让智能体像同事一样待在 IM 里：被 @ 或私聊就醒，能聊、能接活、能回复。
+DSH 智能体的**聊天网关仓**：Matrix / Element IM 网关及周边包（gateway、im-bridge、behavior、im-mcp、message-session、room-sense）。让智能体像同事一样待在 IM 里：被 @ 或私聊就醒，能聊、能接活、能回复。
 
 > **交接快照**：`main` / tag `handoff-2026-12-08`
 > **当前口径**：MG-06 代码收口，C7 真机正向待平台引擎；日常出站默认 `ndjson`。
@@ -60,12 +60,15 @@ platform-core ──► engine-bridge ──► dsh-runtime / 模型
 ## 仓库结构
 
 ```
-packages/behavior    纯行为层：合并器 / DSL 解析 / 等待控制 / 投递调度（零 Matrix 依赖）
-packages/gateway     Matrix AppService 接入、触发、会话映射、出站聚合、PG 状态
-packages/im-bridge   NATS 消费者、平台 turn 调用、C7 catch-up 适配
-deploy/              Compose、k8s、Synapse 注册模板、NATS 建流、离线包脚本
-docs/                架构、行为契约、联调、安全、运维、批次、交接手册
-scripts/             e2e、恢复、对账、审计查询、验收脚本
+packages/behavior        纯行为层：合并器 / DSL 解析 / 等待控制 / 投递调度（零 Matrix 依赖）
+packages/gateway         Matrix AppService 接入、触发、会话映射、出站聚合、PG 状态
+packages/im-bridge       NATS 消费者、平台 turn 调用、C7 catch-up 适配
+packages/im-mcp          IM 主动消息壳（MCP 工具面）；仅接入 compose（im-mcp-http 服务），deploy/k8s 无对应清单
+packages/message-session 骨架包：消息会话归属 / 标识 / 状态记录（实现归落地工作清单批次）
+packages/room-sense      骨架包：Matrix 房间与智能体之间的命令形态翻译中介（非推理型场务智能体；设计见 dsh-design 组件规格）
+deploy/                  Compose、k8s、Synapse 注册模板、NATS 建流、离线包脚本
+docs/                    架构、行为契约、联调、安全、运维、批次、交接手册
+scripts/                 e2e、恢复、对账、审计查询、验收脚本
 ```
 
 ## 五分钟本地校验
