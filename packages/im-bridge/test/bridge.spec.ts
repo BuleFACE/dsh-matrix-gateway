@@ -84,6 +84,71 @@ describe('ImBridge', () => {
     expect(saved?.sessionId).toBe('im-dm-0123456789abcdef0123456789abcdef');
   });
 
+  it('信封带 agentPreset 时，首次开会话把 preset 透传给平台', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    expect(await bridge.handle(envelope({ agentPreset: 'ps_demo_pilot' }))).toBe('ok');
+    expect(openSession).toHaveBeenCalledOnce();
+    expect(openSession.mock.calls[0]?.[0]?.preset).toBe('ps_demo_pilot');
+  });
+
+  it('信封不带 agentPreset 时，首次开会话 preset 仍为空串', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    expect(openSession.mock.calls[0]?.[0]?.preset).toBe('');
+  });
+
+  it('信封 agentPreset 显式为空串时，首次开会话 preset 仍为空串', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    expect(await bridge.handle(envelope({ agentPreset: '' }))).toBe('ok');
+    expect(openSession.mock.calls[0]?.[0]?.preset).toBe('');
+  });
+
+  it('B40-G08：信封上的 replyContext 原样下递到 turn（没有则不传第 4 参数）', async () => {
+    const store = createMemoryStore();
+    const turn = vi.fn(async () => {});
+    const bridge = new ImBridge({ platform: platformStub({ turn } as Partial<PlatformClient>), store });
+    const replyContext = { batchId: 'otr-1', fromMxid: '@alice:hs', sentAt: '2026-12-14T00:00:00.000Z' };
+
+    expect(await bridge.handle(envelope({ replyContext }))).toBe('ok');
+    expect(turn).toHaveBeenCalledOnce();
+    expect(turn.mock.calls[0]).toEqual([
+      'im-dm-0123456789abcdef0123456789abcdef',
+      '帮我看下',
+      expect.any(Function),
+      { replyContext },
+    ]);
+
+    // 无 replyContext：第 4 参数是 undefined，body 与旧版一致
+    const plain = vi.fn(async (_sid: string, _text: string, _onEvent?: unknown, _options?: unknown) => {});
+    const bridge2 = new ImBridge({ platform: platformStub({ turn: plain } as Partial<PlatformClient>), store: createMemoryStore() });
+    expect(await bridge2.handle(envelope())).toBe('ok');
+    expect(plain.mock.calls[0]?.[3]).toBeUndefined();
+  });
+
   it('过期信封不执行', async () => {
     const store = createMemoryStore();
     const turn = vi.fn();
@@ -169,6 +234,40 @@ describe('ImBridge', () => {
     expect(turns).toEqual(['old-1', 'new-1']);
     expect((await store.getSession(key))?.sessionId).toBe('new-1');
     expect(onRun).toHaveBeenCalledOnce();
+  });
+
+  it('会话失效重开时，把信封 agentPreset 透传给平台', async () => {
+    const store = createMemoryStore();
+    const key = sessionMapKey('pilot', '!dm:hs', '$e1', '@alice:hs');
+    await store.putSession({
+      mapKey: key,
+      sessionId: 'old-1',
+      agentId: 'pilot',
+      roomId: '!dm:hs',
+      threadRoot: '$e1',
+      userId: '@alice:hs',
+    });
+
+    const opens: Array<{ preset: string }> = [];
+    const platform = platformStub({
+      async openSession(opts: { resume: boolean; preset: string }) {
+        opens.push(opts);
+        return { sessionId: `new-${opens.length}`, cwd: '/w' };
+      },
+      async turn(id: string, _text: string, onEvent?: (event: Record<string, unknown>) => void) {
+        if (id === 'old-1') {
+          onEvent?.({ type: 'error', message: `会话 ${id} 已关闭` });
+          return;
+        }
+        onEvent?.({ type: 'stream.delta', text: '好' });
+      },
+    } as Partial<PlatformClient>);
+
+    const bridge = new ImBridge({ platform, store });
+
+    expect(await bridge.handle(envelope({ agentPreset: 'ps_demo_pilot' }))).toBe('ok');
+    expect(opens).toHaveLength(1);
+    expect(opens[0]?.preset).toBe('ps_demo_pilot');
   });
 });
 
@@ -299,6 +398,43 @@ describe('ImBridge c7 出站模式', () => {
     );
   });
 
+  it('c7 会话 404 重开时，把信封 agentPreset 透传给平台', async () => {
+    const store = createMemoryStore();
+    const key = sessionMapKey('pilot', '!dm:hs', '$e1', '@alice:hs');
+    await store.putSession({
+      mapKey: key,
+      sessionId: 'old-1',
+      agentId: 'pilot',
+      roomId: '!dm:hs',
+      threadRoot: '$e1',
+      userId: '@alice:hs',
+    });
+
+    const opens: Array<{ preset: string }> = [];
+    const platform = platformStub({
+      async openSession(opts: { resume: boolean; preset: string }) {
+        opens.push(opts);
+        return { sessionId: `new-${opens.length}`, cwd: '/w' };
+      },
+    } as Partial<PlatformClient>);
+
+    const ensureBaseline = vi.fn(async (sid: string) => {
+      if (sid === 'old-1') throw new C7SessionMissingError(sid, '会话不存在');
+    });
+    const catchUp = vi.fn(async (_env: InboundEnvelope, sid: string) => ({ drained: true }));
+    const reset = vi.fn();
+    const bridge = new ImBridge({
+      platform,
+      store,
+      mode: 'c7',
+      c7Outbound: { ensureBaseline, catchUp, reset },
+    });
+
+    expect(await bridge.handle(envelope({ agentPreset: 'ps_demo_pilot' }))).toBe('ok');
+    expect(opens).toHaveLength(1);
+    expect(opens[0]?.preset).toBe('ps_demo_pilot');
+  });
+
   it('c7 基线（turn 前）抛普通错误原样上抛，turn / 收据 / catchUp 均不执行', async () => {
     const store = createMemoryStore();
     const turn = vi.fn(async (_id: string, _text: string, onEvent?: (ev: Record<string, unknown>) => void) => {
@@ -370,5 +506,82 @@ describe('ImBridge c7 出站模式', () => {
     expect(await bridge.handle(envelope())).toBe('skipped');
     expect(turn).toHaveBeenCalledOnce();
     expect(c7.catchUp).toHaveBeenCalledOnce();
+  });
+});
+
+describe('B37.5-G09：显示名下递平台', () => {
+  it('信封带 matrix.senderDisplayName 时，openSession 入参带 speakerDisplayName', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string; speakerDisplayName?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    const env = envelope({
+      matrix: {
+        eventId: '$e1',
+        roomId: '!dm:hs',
+        threadRoot: '$e1',
+        senderMxid: '@alice:hs',
+        senderDisplayName: '张烁元',
+      },
+    });
+    expect(await bridge.handle(env)).toBe('ok');
+    expect(openSession).toHaveBeenCalledOnce();
+    const opts = openSession.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(opts['speakerDisplayName']).toBe('张烁元');
+    // 与 userId 同级，不进 metadata
+    expect(opts['userId']).toBe('@alice:hs');
+    expect(opts['metadata']).toBeUndefined();
+  });
+
+  it('信封没有显示名时，openSession 入参不带该键', async () => {
+    const openSession = vi.fn(async (_opts: { preset?: string; speakerDisplayName?: string }) => ({
+      sessionId: 'im-dm-0123456789abcdef0123456789abcdef',
+      cwd: '/w',
+    }));
+    const bridge = new ImBridge({
+      platform: platformStub({ openSession } as Partial<PlatformClient>),
+      store: createMemoryStore(),
+    });
+
+    expect(await bridge.handle(envelope())).toBe('ok');
+    const opts = openSession.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect('speakerDisplayName' in opts).toBe(false);
+  });
+
+  it('真实 PlatformClient：发给平台的 body 里 speakerDisplayName 与 userId 同级', async () => {
+    let body: Record<string, unknown> = {};
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      // 只抓 openSession（POST /internal/sessions）；turn 的 body 是另一回事
+      if (String(url).endsWith('/internal/sessions')) {
+        body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(JSON.stringify({ sessionId: 'im-dm-0123456789abcdef0123456789abcdef', cwd: '/w' }), {
+          status: 200,
+        });
+      }
+      return new Response('{"type":"text-delta","delta":"好"}\n', { status: 200 });
+    }) as unknown as typeof fetch;
+    const bridge = new ImBridge({
+      platform: new PlatformClient({ baseUrl: 'http://platform:3100', internalToken: 'tok', fetch: f }),
+      store: createMemoryStore(),
+    });
+
+    const env = envelope({
+      matrix: {
+        eventId: '$e1',
+        roomId: '!dm:hs',
+        threadRoot: '$e1',
+        senderMxid: '@alice:hs',
+        senderDisplayName: '张烁元',
+      },
+    });
+    expect(await bridge.handle(env)).toBe('ok');
+    expect(body['speakerDisplayName']).toBe('张烁元');
+    expect(body['userId']).toBe('@alice:hs');
+    expect(body['metadata']).toBeUndefined();
   });
 });

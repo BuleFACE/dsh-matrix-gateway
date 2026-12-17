@@ -2,11 +2,13 @@
 
 > 跨会话接力靠这份文件。每轮：读「当前状态」→ 做「下一步」第一条 → 绿了提交 → 回来改这里。
 
-更新时间：2026-12-06 15:40 (CST)
+更新时间：2026-12-10 18:10 (CST)
 
 ## 当前状态
 
-**状态：DONE（2026-12-06 15:40 最终收口）** — **42/42 issue 全部关闭**，无 open issue。
+**状态：MG-09 代码收口，真机（C 档）待验** — 分支 `batch/mg-09`，PR **#65**（指 `batch/mg-08`，未合并，等验收）。
+
+> 2026-12-10：MG-09（IM 主动消息壳 im-mcp）落地，见下方「MG-09」节。MG-06/07/08 的结论不变。
 
 > 2026-12-07：MG-06（C7 出站切换）已开工，见下方「MG-06」节；MG-00～MG-05 的 42/42 收口记录不变。
 >
@@ -67,6 +69,30 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 4. MG-06 回执已写回本文件；结论为「代码收口，真机正向受阻」（见下方 MG-06 节），未标 DONE。
 5. ARM64、离线包、模型接入仍按原计划后置，不混入本批。
 
+## MG-09 · IM 主动消息壳 im-mcp（2026-12-10 代码收口，真机待验）
+
+- **目标**：网关外新增 `im-mcp` 壳，单 agent（`dsh-pilot`）以自身身份主动给**白名单**用户发文本 DM，能创建或复用 DM 房间；入站链路完全不动。
+- **契约**：`docs/09-MG-09-IM-DM主动消息壳批次.md`（内部 API `/internal/im/dm/ensure`、`/internal/im/messages`，独立端口 `9002` + `X-Internal-Token`；`dm_room_map` 按 `(agent_id,target_mxid)` 复用；MCP 工具 `im_open_dm`/`im_send_message`，单实例绑 `AGENT_ID`）。
+- **组织**：I1 契约（批负责人）→ W1 并行 I2/I3/I4 → W2 I5 → W3 并行 I6/I7 → W4 并行 I8/I9 → W5 回执台账与 PR。一 issue 一子智能体、一 commit、文件所有权互斥；批负责人只拆单/评审/合并/验收。
+- **代码**：`packages/im-mcp/**`（零依赖 stdio JSON-RPC）、`gateway/src/{internal-http,dm-service,dm-room}.ts`、`store.ts`+`schema.sql`（`dm_room_map`）、`config.ts`/`index.ts`（`GW_INTERNAL_*`、`IM_DM_ALLOWLIST`、`IM_DM_MAX_CHARS`）、compose 只绑 `127.0.0.1:9002`、Dockerfile 接 im-mcp。
+- **门禁**：`typecheck` 干净；`npm test` **35 文件 / 399 例全绿**（基线 29/314）；回环集成 `im-dm.integration.spec.ts` 7 例绿；`scripts/im-dm-demo.sh --mode=loopback` → `RESULT=PASS（7/7）`。
+- **安全**：`docs/05` SEC-12 改判为「部分收紧」、新增 **SEC-20** 与 §9 主动消息面（控制点 S1–S8 + 6 条残余风险 + 上线前置）；`docs/06` 补 §7.6 配置/启停、§5.12 分诊、审计巡检 SQL。
+- **未取得（不标 DONE）**：C 档真机四项（Element invite→join→看到消息→回复触发同一 agent、二次复用同 room、非白名单拒绝、重启后 map 仍在 + `audit_log` 有 `im.dm.proactive`）。本轮执行环境无 docker、到 `192.168.66.10:22` 不通，需按回执 §6.2 在测试机上跑 `scripts/im-dm-demo.sh --mode=real` 并回填。
+- **PR**：#65 指 `batch/mg-08`，PR 阶段不构建镜像，未合并。
+- **遗留**：k8s 清单未接 9002（生产另开单）；生产需把 demo 的 `rooms=[]`+`trigger=["dm"]` 换成动态 DM ACL；复用分支不做二次成员校验。
+
+## MG-10 · im-mcp 单进程 Streamable HTTP + 按路径区分 agent（2026-12-10 代码收口，真机待验）
+
+- **目标**：把 MG-09 的「单实例 stdio + 进程级 `AGENT_ID`」改成「单进程承载多 agent、URL 路径 `/mcp/:agentId` 即身份」，会话与 agentId 强绑定；网关 DM 逻辑与入站链路一行不改。
+- **契约**：`docs/10-MG-10-im-mcp-HTTP多agent路由批次.md`（路由 `POST/GET/DELETE /mcp/:agentId` + `GET /healthz`；错误码 AGENT_NOT_FOUND / SESSION_NOT_FOUND / SESSION_AGENT_MISMATCH / SESSION_REQUIRED / 413 / 415 / 406 / 405；env `GW_INTERNAL_URL` / `GW_INTERNAL_TOKEN` / `IM_MCP_AGENTS` / `IM_MCP_MAX_CHARS` / `IM_MCP_MAX_BODY_BYTES` / `IM_MCP_HOST` / `IM_MCP_PORT`）。
+- **组织**：I1 契约+SDK 依赖（批负责人）→ I2 传输核心 → I3 入口与部署接线 → 并行 I4 隔离测试 / I5 安全运维文档 → I6 回执台账与 PR。一 issue 一子智能体、一 commit、文件所有权互斥；批负责人只拆单/评审/合并/验收。
+- **代码**：`packages/im-mcp/src/{http-server,http}.ts` 新增；`mcp.ts` 仅加导出（stdio 行为不变）；`@modelcontextprotocol/sdk@1.20.2` 固定；compose 新增 `im-mcp-http`（复用同一镜像、只挂 `dsh-net`、不持 AS/HS token、端口只 `127.0.0.1:9003:9003`）；Dockerfile 仅补 `EXPOSE 9003`。
+- **门禁**：`typecheck` 干净；`npm test` **36 文件 / 413 例全绿**（基线 35/399，新增 14 例）；生产构建链（`tsc -p tsconfig.build.json` + `prepare-runtime.mjs`）本机实跑通过，`dist/http.js` 起真 HTTP 冒烟 200。
+- **安全**：`docs/05` 新增 SEC-21 与 §9.5（H1–H8 控制点 + 5 条残余风险 + 上线前置）；`docs/06` 新增 §5.13 分诊、§7.7 配置项、附录 A 与已知限制 #22–#24。
+- **残余风险（硬口径）**：没有 per-agent token——**任何能访问 9003 的调用方都能用任意已登记 agent 的 URL 发消息**，仅限内网演示；上生产前必须补 per-agent 鉴权（token/mTLS/带认证反代）。
+- **未取得（不标 DONE）**：C 档真机（Element 收到两个 agent 各一条、跨 URL 复用被拒、`dm_room_map` 两行、审计两条）本轮未跑，本执行环境无 docker、无到测试机通路；步骤见回执 §3。
+- **PR**：指 `batch/mg-09`，PR 阶段不构建镜像，未合并、未动 PR #65。
+
 ## 收口记录
 
 - 6 条 tracking `#37–#42` 已关，各 issue 最后一条评论为批次回执。
@@ -117,8 +143,35 @@ Matrix 事务 → http.ts → app.ts(房间事实/判定/幂等/合并/映射) �
 - **未取得项**：c7 正向（收到回复 + 游标前进 + 重启不重复）未取得。根因：平台侧 `platform-core` 现为进程内 `mock` 适配器，不经 `engine-bridge` → NATS `DSH_SESSIONS` 无事件 → C7 投影恒空（`events count=0`）；mock 回复走真实入站路径可收到 Matrix 文本，但不进 C7 投影。
 - **跟踪**：GitHub issue #59（`[MG-06-I10]`）。解除条件：平台侧接一个经 `engine-bridge` 出事件的引擎（内网千问或桥接型 mock profile），或经同意的 fixture 事件；再接 c7 正向验收。
 - **证据指针**：PR #51–#58、#60；issue #43–#49、#57、#59；现场备份 `~/dsh-b30/deploy/compose/docker-compose.yml.bak-mg-dshbridge`；现场状态 adapter=mock、出站模式 ndjson。
+- **fixture 补充验收（2026-12-08）**：投合成 canonical 事件（只投专用会话、只追加、平台保持 mock）后，`snapshot → catchUp → 投递` 整链真机跑通——`mock-25` 单 run（seq 0–4）投影 7 条 AG-UI、`canonicalSequence=4`/`resyncRequired=false`、游标 0→7、Matrix 回执 `C7ONE-565-R1`；`mock-21` 六 run（seq 0–29）投影 42 条、游标 3→42（turn 内只到 3，下一轮补齐到 42，符合设计）。**口径不变：代码收口、真机正向待平台引擎，MG-06 不标 DONE，#59 继续挂。** 两条观察已入 `docs/07` §6.1：①平台 mock store 要求本会话首条 canonical `sequence=0`（从 1 起编号永久 `catch-up 未补齐`）；②同页多 run 的 txnId 冲突只落首条，桥重启后积压补齐会命中，建议另立单。事件区间：NATS `DSH_SESSIONS` stream seq 223–317（95 条，保留未删，仅 `dsh.session.mock-*.event`）；跑完已恢复 `OUTBOUND_MODE=ndjson` 并清掉 fixture 会话行。
 
 
+
+## MG-07 · 多智能体路由 + AppService 身份注册（2026-12-10）
+
+- **状态**：代码、单测、测试机真机业务验收通过；ARM64 镜像已推 ACR；PR #63 已创建（待合并）。
+- **分支**：`batch/mg-07`，基于 `batch/mg-06` / `9126968`；PR #63 → `batch/mg-06`；台账与回执随 PR 入仓。
+- **根因**：`app.ts:58` 改前 `agentForRoom` 在 `rooms: []` 时无条件回落 `agents[0]`，随后只用 pilot 的 mxid 比对 `m.mentions`，`@dsh-coder`/`@dsh-ops` 必判 `no_mention`；合并桶又缺 agentId。`identity.ts` register 缺 `type: m.login.application_service`（400）、profile 缺 `?user_id=`（403）、profile 失败只 warn、启动不调 `ensureUser`，`identity_map` 长期 0 行。
+- **改动**：新增 `routing.ts`（mention 精确 mxid → body `@localpart` 词边界 → 私聊唯一 `@dsh-*` 成员 → 配置首个回落）；多命中按 `GW_AGENTS` 顺序取首个并写 `agent.route.multi_mention_ignored`；合并桶加 agentId；自激过滤前移；`room.ts` 暴露 `joined_members`；`identity.ts` 补 register type/409 幂等/profile `user_id`/fail-closed/`ensureConfiguredIdentities`；`store.ts`+`schema.sql` 落 `identity_map.agent_id`；bootstrap 启动供给；release.yml 改 QEMU+Buildx 双架构；新增 `lint`（strict tsc，不引入 ESLint）。
+- **测试**：`npm run typecheck`、`npm run lint`、`npm test -- --exclude '.work/**'` 全绿（29 files / 308 tests）。
+- **真机验收（测试机 192.168.66.10，真实 Synapse + mock 平台）**：三 agent 同群分别 @ 三个都回，session_map 三行不同 session（`mock-25/27/29`）；私聊 @dsh-coder 只有 coder 回（`mock-31`），pilot 不回；单消息双 @ 只 pilot 回（`mock-33`），审计 `agent.route.multi_mention_ignored` 记录 ignored `["dsh-coder"]`；重启网关无 400/403，identity_map 仍 3 行。原始输出见 `docs/08-MG-07-路由与身份修复回执.md`。
+- **ARM64 镜像**：`dsh-agent/dsh-matrix-gateway-test:mg07-arm64-1`，digest `sha256:0577739b0c30bb55b38978f834e0b83d73c3be2376ca960f841dc0d193267580`，架构 `arm64/linux`；buildx 首次带 attestation 被 ACR 拒绝，补 `--provenance=false --sbom=false` 后成功，release.yml 已同步。
+- **未覆盖**：ARM64 集群 `8.130.172.199` 因无可用 SSH/kubeconfig 未接入；真机验收在测试机 amd64 compose 完成。平台为 mock，验收路由/身份/session/audit，不代表模型质量。
+- **红线核对**：未改 im-bridge 出站、NATS subject、`OUTBOUND_MODE` 语义、GW_AGENTS schema、Matrix 协议层；未引入新依赖；`rooms: []` 仍为不限房间。
+
+## MG-08 · 出站正文剥离思维链（2026-12-10）
+
+- **状态**：代码、单测、真实模型 Matrix 主判据、六条回归中可复现部分通过；ARM64 镜像已推 ACR；PR #64（目标 `batch/mg-07`）。
+- **分支**：`batch/mg-08`，基于 `batch/mg-07` / `fa53a65`；代码 commit `7c1c9fd`，回执与台账随后入仓。
+- **根因**：`outbound.ts:92-102` 改前 `normalizeEvent()` 对所有 `stream.delta` 一律映射 `TEXT_MESSAGE_CONTENT`，`:97-100` 只取 `text`/`delta`，不看 `kind`；`RunAggregator.push()` `:120-129` 无条件 `this.text += event.delta`，`RUN_FINISHED` 直接交出。平台 NDJSON 已分 `kind=thinking`（index 0）和 `kind=text`（index 1），网关把两段粘成 1360 字。
+- **改动**：新增 `deltaChannel()`（`kind`/`channel`/`channel_kind`，保留 present）、`isThinkingChannel()`（thinking/reasoning/thought/analysis）；`normalizeEvent()` 对 `stream.delta`/`TEXT_MESSAGE_CONTENT` 有通道字段时 thinking→`CUSTOM`、非 text→`CUSTOM`+debug、text 才进正文；无通道字段老格式维持正文并 debug，不按位置猜。`RunDone.suppressed`；`hasDeliverableText()` Unicode 字母/数字/表情；`RUN_FINISHED` 保留 `this.text || event.text` 兜底，空/空白/纯标点返回 `text:'' + suppressed:true` 并 warn。
+- **测试**：`npm run typecheck`、`npm run lint`、`npm test` 全绿（29 files / 314 tests；`outbound.spec.ts` 13 tests）。原始输出见 `docs/08-MG-08-出站思维链分流回执.md`。
+- **真机主判据（测试机 192.168.66.10，真实 `platform-core + engine-bridge + ark-shim`，模型 `glm-5-3-flash-260828`）**：房间 `!RIQKCsd4IhVmswr7sMUcFecmzShj1aCsxnrcPAO2BAg`，回复 `$cVxXjExnxrlrmqDMNUIC-zNgl5fuhNlBQq7zueZINgU`，正文 139 字，`contains_reasoning_markers=false`，`RESULT=PASS`，端到端 12104ms。正文 delta 在 `+4532.2ms`，thinking delta 在 `+4520.5ms`；正文不含 thinking。
+- **只有思考**：直接 `/turns` 6 行，仅两条 `kind=thinking`，`stream.done.text=""`、`finishReason=tool_calls`；真实 Matrix 房间 `!nC7CpZf3FpWMipCZT5AKJPefQCapzO9UStdzfrrzYhM` `pilot_message_count=0`；im-bridge 原始日志 `[outbound] RUN_FINISHED 正文为空或仅标点，跳过投递 { runId: '', textLength: 0 }`。
+- **六条回归**：DM coder 4025ms、群聊 pilot/coder/ops 6037/6030/16080ms、双 @ 只 pilot 6033ms，均 PASS；短消息合并两条 300ms 内只回一条 `body="收到\n收到"`；重启网关后同房间同用户仍回复，`session_map` 一行 `s-x5gyut15`；`identity_map` 3 行。
+- **ARM64**：`dsh-agent/dsh-matrix-gateway-test:mg08-arm64-1`，单架构 OCI manifest，digest `sha256:19e96bdfdbd530ea692d4cb3006907f3b966ea43c353caaf7c93a481d445128f`，config `architecture=arm64/os=linux`；QEMU 下 `node --version` 返回 `v24.24.0`。
+- **未覆盖**：任务点名 `qwen4-35b-a3b` 在 ARK 返回 `InvalidEndpointOrModel.NotFound`，实际用 `glm-5-3-flash-260828` 同契约验证；ARM64 集群 `8.130.172.199` 无可用 SSH 凭据/kubeconfig，未在该集群部署；测试机仍临时使用 `dsh-matrix-gateway:mg08`，旧 `dev` 容器已 stop，port-forward 13100 仍在运行。
+- **红线核对**：只改 `outbound.ts` 与其单测；未改 im-bridge NATS 消费/投递时序、`OUTBOUND_MODE` 语义、平台归档、shim 映射；未引入新依赖。
 
 ## 关键约束
 

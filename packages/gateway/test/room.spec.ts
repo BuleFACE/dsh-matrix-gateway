@@ -11,25 +11,40 @@ describe('createMatrixRoomDirectory', () => {
   it('两人房且含智能体 → 私聊，智能体在房', async () => {
     const f = fetchReturning({ joined: { [AGENT]: {}, '@alice:hs': {} } });
     const dir = createMatrixRoomDirectory({ baseUrl: 'http://hs:8008/', asToken: 'as', fetch: f });
-    await expect(dir.facts('!dm:hs', AGENT)).resolves.toEqual({ isDirect: true, agentJoined: true });
+    await expect(dir.facts('!dm:hs', AGENT)).resolves.toEqual({
+      isDirect: true,
+      agentJoined: true,
+      members: [AGENT, '@alice:hs'],
+    });
   });
 
   it('三人房 → 不是私聊', async () => {
     const f = fetchReturning({ joined: { [AGENT]: {}, '@alice:hs': {}, '@bob:hs': {} } });
     const dir = createMatrixRoomDirectory({ baseUrl: 'http://hs:8008', asToken: 'as', fetch: f });
-    await expect(dir.facts('!group:hs', AGENT)).resolves.toEqual({ isDirect: false, agentJoined: true });
+    await expect(dir.facts('!group:hs', AGENT)).resolves.toEqual({
+      isDirect: false,
+      agentJoined: true,
+      members: [AGENT, '@alice:hs', '@bob:hs'],
+    });
   });
 
   it('智能体不在成员里 → 不在房且不是私聊', async () => {
     const f = fetchReturning({ joined: { '@dsh-gateway:hs': {}, '@alice:hs': {} } });
     const dir = createMatrixRoomDirectory({ baseUrl: 'http://hs', asToken: 'as', fetch: f });
-    await expect(dir.facts('!r:hs', AGENT)).resolves.toEqual({ isDirect: false, agentJoined: false });
+    await expect(dir.facts('!r:hs', AGENT)).resolves.toEqual({
+      isDirect: false,
+      agentJoined: false,
+      members: ['@dsh-gateway:hs', '@alice:hs'],
+    });
   });
 
   it('查询失败 fail-closed，并按失败 TTL 缓存', async () => {
     const f = vi.fn(async () => new Response('nope', { status: 500 })) as unknown as typeof fetch;
     const dir = createMatrixRoomDirectory({ baseUrl: 'http://hs', asToken: 'as', fetch: f });
-    await expect(dir.facts('!r:hs', AGENT)).resolves.toEqual({ isDirect: false, agentJoined: false });
+    await expect(dir.facts('!r:hs', AGENT)).resolves.toEqual({
+      isDirect: false,
+      agentJoined: false,
+    });
     await dir.facts('!r:hs', AGENT);
     expect(vi.mocked(f)).toHaveBeenCalledTimes(1);
   });

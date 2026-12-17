@@ -64,7 +64,7 @@ describe('验收判据', () => {
     merger.push(msg('m2', '数据好像不对', 500));
     clock.advance(500);
     merger.push(msg('m3', '你看下第三页', 1000));
-    clock.advance(1300);
+    clock.advance(3200); // B37-I05：T1 默认上调到 1800–2200
 
     expect(turns).toHaveLength(1);
     expect(turns[0]?.mergedCount).toBe(3);
@@ -165,7 +165,7 @@ describe('验收判据', () => {
     const { clock, turns, merger } = harness();
     merger.push(msg('dup', '在吗', 0));
     merger.push(msg('dup', '在吗', 0));
-    clock.advance(1300);
+    clock.advance(2400); // B37-I05：T1 默认上调到 1800–2200
     expect(turns).toHaveLength(1);
     expect(turns[0]?.mergedCount).toBe(1);
   });
@@ -173,13 +173,13 @@ describe('验收判据', () => {
   it('#10 发送中用户撤回 → 缓冲移除，已发的不动', () => {
     const { clock, turns, merger } = harness();
     merger.push(msg('m1', '已发', 0));
-    clock.advance(1300);
+    clock.advance(2400); // B37-I05：T1 默认上调到 1800–2200
     expect(turns).toHaveLength(1);
 
     merger.push(msg('m2', '要撤回的', 2000));
     merger.push(msg('m3', '留下的', 2000));
     expect(merger.remove('org-a', 'u-123', 'm2')).toBe(true);
-    clock.advance(1500);
+    clock.advance(2400); // B37-I05：桶在 t=1300 起算，T1 上限 2200 ⇒ 需 > 2200
     expect(turns[1]?.text).toBe('留下的');
   });
 

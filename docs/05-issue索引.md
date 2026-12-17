@@ -81,3 +81,16 @@
 | MG-05-I3 | [#34](https://github.com/BuleFACE/dsh-matrix-gateway/issues/34) | 离线包 |
 | MG-05-I4 | [#35](https://github.com/BuleFACE/dsh-matrix-gateway/issues/35) | 安全评审 |
 | MG-05-I5 | [#36](https://github.com/BuleFACE/dsh-matrix-gateway/issues/36) | 运维手册 |
+
+## MG-10 im-mcp HTTP 多 agent 路由
+
+| Key | Issue | 说明 |
+|---|---|---|
+| MG-10-I1 | 本仓 `docs/10-MG-10-im-mcp-HTTP多agent路由批次.md` | 冻结契约 + SDK 依赖 |
+| MG-10-I2 | 同上 §4 | HTTP 传输核心（路由/会话绑定/错误码） |
+| MG-10-I3 | 同上 §4 | 进程入口与部署接线（compose/Dockerfile/env） |
+| MG-10-I4 | 同上 §4 | 两 agent 隔离测试 |
+| MG-10-I5 | 同上 §4 | 安全评审与运维补充 |
+| MG-10-I6 | 同上 §4 | 回执、台账与 PR |
+
+> MG-06 之后的批次（含 MG-07/08/09/10）不在 GitHub 单开 issue，一 issue 一 commit 的台账见各批 `docs/<批次>-*回执.md`。
