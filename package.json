@@ -2,7 +2,7 @@
   "name": "dsh-matrix-gateway",
   "version": "0.1.0",
   "private": true,
-  "description": "DSH 智能体的 Matrix/Element IM 网关",
+  "description": "DSH 聊天网关仓：Matrix/Element IM 网关及周边包",
   "type": "module",
   "engines": {
     "node": ">=24"
